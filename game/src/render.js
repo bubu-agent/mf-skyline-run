@@ -15,8 +15,10 @@ const DEG = Math.PI / 180;
 
 const GROUND_SLICES = 34;
 const GROUND_HALF = 900;
-/** Ground column edges, dense near the centreline so the 32 m strip reads. */
-const GROUND_EDGES = [-900, -450, -220, -110, -56, -28, -14, 0, 14, 28, 56, 110, 220, 450, 900];
+/** Ground column edges, dense near the centreline so the 32 m strip reads — and
+ *  dense enough in the mid-range that no single ground quad is a giant flat
+ *  sheet: the near ground is many small quads, each with its own colour. */
+const GROUND_EDGES = [-900, -450, -320, -220, -160, -110, -80, -56, -38, -28, -14, 0, 14, 28, 38, 56, 80, 110, 160, 220, 320, 450, 900];
 const TREE_RANGE = 1000;
 
 function clamp(v, lo, hi) {
@@ -51,6 +53,22 @@ function shade(hex, f) {
   const g = Math.round(((n >> 8) & 255) * (1 - f));
   const b = Math.round((n & 255) * (1 - f));
   return `rgb(${r},${g},${b})`;
+}
+
+/** Mix a hex colour toward black (f < 0) or white (f > 0) by |f|, returning
+ *  HEX — unlike haze()/shade(), which return rgb() strings and must never be
+ *  fed back into each other (rgb() into haze() parses as NaN and the canvas
+ *  silently keeps a stale fillStyle, which once painted the whole ground black). */
+function mixHex(hex, f) {
+  const n = parseInt(hex.slice(1), 16);
+  const mix = (v) => {
+    const x = f >= 0 ? v + (255 - v) * f : v * (1 + f);
+    return Math.max(0, Math.min(255, Math.round(x)));
+  };
+  const r = mix((n >> 16) & 255);
+  const g = mix((n >> 8) & 255);
+  const b = mix(n & 255);
+  return `#${((r << 16) | (g << 8) | b).toString(16).padStart(6, '0')}`;
 }
 
 /** Deterministic 0..1 hash of a world cell, for texture that never flickers. */
@@ -319,12 +337,16 @@ export function createRenderer(canvas) {
         if (!ok) continue;
         const strip = stripColor(mid.x, mid.z, state);
         const base = strip ?? state.terrain.groundColor(mid.x, mid.z);
+        // Per-quad tint: neighbouring quads never share one flat colour, even
+        // inside a single field — the ground reads as mottled plots, not sheets.
+        const tint = strip ? 0 : (hash01(mid.x / 40, mid.z / 40) - 0.5) * 0.22;
+        const colour = mixHex(base, tint);
         const fade = clamp((f0 - 200) / (VIEW_DISTANCE - 200), 0, 0.62);
         const quad = new Path2D();
         quad.moveTo(corners[0].x, corners[0].y);
         for (let k = 1; k < 4; k += 1) quad.lineTo(corners[k].x, corners[k].y);
         quad.closePath();
-        context.fillStyle = haze(base, fade);
+        context.fillStyle = haze(colour, fade);
         context.fill(quad);
         if (!strip && f0 < 1600) {
           const isRiver = Math.abs(mid.x - state.terrain.riverX(mid.z)) < 20;
@@ -357,13 +379,15 @@ export function createRenderer(canvas) {
             // Crop furrows across the field, clipped to the quad. The row
             // direction varies per field (hash of the cell), so neighbouring
             // fields read as different crops instead of one striped sheet.
-            if (f0 < 1200) {
+            // Five strong rows: at gameplay altitude the furrows have to read,
+            // not whisper — the old four faint lines vanished at distance.
+            if (f0 < 900) {
               context.save();
               context.clip(quad);
-              context.strokeStyle = 'rgba(0, 0, 0, 0.07)';
-              context.lineWidth = 1.5;
-              const alongZ = hash01(mid.x / 150, mid.z / 150) > 0.5;
-              for (const t of [0.2, 0.4, 0.6, 0.8]) {
+              context.strokeStyle = 'rgba(0, 0, 0, 0.13)';
+              context.lineWidth = 2;
+              const alongZ = hash01(mid.x / 55, mid.z / 55) > 0.5;
+              for (const t of [0.14, 0.32, 0.5, 0.68, 0.86]) {
                 context.beginPath();
                 if (alongZ) {
                   const lx = corners[0].x + (corners[3].x - corners[0].x) * t;
@@ -388,17 +412,44 @@ export function createRenderer(canvas) {
             const here = state.terrain.fieldColor(mid.x, mid.z);
             context.strokeStyle = 'rgba(22, 44, 22, 0.38)';
             context.lineWidth = 2;
-            if (state.terrain.fieldColor(mid.x - 130, mid.z) !== here) {
+            if (state.terrain.fieldColor(mid.x - 55, mid.z) !== here) {
               context.beginPath();
               context.moveTo(corners[0].x, corners[0].y);
               context.lineTo(corners[3].x, corners[3].y);
               context.stroke();
             }
-            if (state.terrain.fieldColor(mid.x + 130, mid.z) !== here) {
+            if (state.terrain.fieldColor(mid.x + 55, mid.z) !== here) {
               context.beginPath();
               context.moveTo(corners[1].x, corners[1].y);
               context.lineTo(corners[2].x, corners[2].y);
               context.stroke();
+            }
+            // Mottling: speckles so no near quad is one flat colour. Only the
+            // big on-screen quads get them, so the cost stays bounded — the
+            // giant flat green in febri's video was exactly these quads.
+            if (f0 < 700) {
+              const area = Math.abs(
+                (corners[1].x - corners[0].x) * (corners[3].y - corners[0].y) -
+                  (corners[3].x - corners[0].x) * (corners[1].y - corners[0].y),
+              );
+              if (area > 9000) {
+                const radius = Math.min(9, Math.max(2, Math.sqrt(area) / 28));
+                context.save();
+                context.clip(quad);
+                for (let k = 0; k < 6; k += 1) {
+                  const u = hash01(mid.x / 40 + k * 7, mid.z / 40);
+                  const v = hash01(mid.x / 40, mid.z / 40 + k * 7);
+                  const sx = corners[0].x + (corners[1].x - corners[0].x) * u + (corners[3].x - corners[0].x) * v;
+                  const sy = corners[0].y + (corners[1].y - corners[0].y) * u + (corners[3].y - corners[0].y) * v;
+                  context.fillStyle = hash01(mid.x / 40 + k, mid.z / 40 + k * 3) > 0.5
+                    ? 'rgba(0, 0, 0, 0.10)'
+                    : 'rgba(255, 255, 255, 0.07)';
+                  context.beginPath();
+                  context.arc(sx, sy, radius * (0.6 + hash01(mid.x / 40 + k * 11, mid.z / 40) * 0.8), 0, Math.PI * 2);
+                  context.fill();
+                }
+                context.restore();
+              }
             }
           }
         }

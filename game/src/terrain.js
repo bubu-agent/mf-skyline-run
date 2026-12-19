@@ -86,12 +86,13 @@ export function createTerrain(mission) {
   }
 
 /** Which patchwork-field colour a ground cell (x, z) has. The cell grid is warped
-   *  by slow noise, so field boundaries run diagonal and wavy instead of lining up
-   *  in 130 m squares. */
+   *  by slow noise, so field boundaries run diagonal and wavy — and the plots are
+   *  small (55 m), so from gameplay altitude the ground reads as many little
+   *  varied plots, never one big flat square. */
   function fieldColor(x, z) {
-    const wx = x + 80 * noise2(x * 0.0016 + 11, z * 0.0016 + 3, seed + 41);
-    const wz = z + 80 * noise2(x * 0.0016 + 5, z * 0.0016 + 9, seed + 43);
-    const cell = Math.floor(wx / 150) + Math.floor(wz / 150) * 7;
+    const wx = x + 30 * noise2(x * 0.0016 + 11, z * 0.0016 + 3, seed + 41);
+    const wz = z + 30 * noise2(x * 0.0016 + 5, z * 0.0016 + 9, seed + 43);
+    const cell = Math.floor(wx / 55) + Math.floor(wz / 55) * 11;
     const pick = hash2(cell, 31, seed);
     if (pick < 0.24) return PALETTE.fieldA;
     if (pick < 0.48) return PALETTE.fieldB;
@@ -151,6 +152,15 @@ export function createTerrain(mission) {
     if (Math.abs(wx - roadX(wz)) < 28 || (riverDistance(wx, wz) > 24 && riverDistance(wx, wz) < 70)) {
       if (r < 0.45) return 0;
       return 0.6 + 0.5 * hash2(cx, cz, seed + 22);
+    }
+    // A diagonal hedgerow crossing the whole valley (not axis-aligned): a line
+    // of pines along the band where (x + 0.45*z) wraps every 420 m, so from the
+    // air the ground is cut by a diagonal tree line instead of just the grid.
+    // The renderer skips trees on the strip, so the line never lands on it.
+    const diag = (((wx + wz * 0.45) % 420) + 420) % 420;
+    if (diag < 26) {
+      if (r < 0.35) return 0;
+      return 0.7 + 0.5 * hash2(cx, cz, seed + 22);
     }
     if (r < 0.62) return 0;
     return 0.5 + 0.5 * hash2(cx, cz, seed + 22);

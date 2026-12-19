@@ -84,3 +84,23 @@ Febri chose the 2D version over the Three.js rebuild — polish the existing gam
 - **Mobile test** (390×844, DPR 2, touch): **ALL PASSED** — canvas fills the viewport, tap starts, stick banks the plane (bank −61.5°), throttle slider spools up (0.77, speed 57 m/s), 0 console/page errors. `verification/mobile-title.jpg` (banner, plane on the strip, windmill, mid-blue sky) and `verification/mobile-play.jpg` visually inspected.
 - **Dossier gate**: `MAKEFUN_OUTPUT_DIR=/tmp/skyline-out4 node main.ts` → exit 0, "Skyline Run handed in: game/ 10 files (124,688 bytes), screenshots/ 4 files, dossier.json 638,592 bytes" (limit 1.5 MiB).
 - **NOT submitted** — submission waits for febri's order. No money spent (free entry).
+
+## Terrain fix (19 Dec 2026, ~21:10 WIB — febri: "ngebug, tidak stabil suasananya kotak² doang" + "apa yang beda apa yang di ubah? masih mau ngelak?", with a screen recording)
+
+He was right. His video (20:59 WIB, Ring Run, ~100–130 FT, hard left bank) shows the near ground as one giant flat green square filling the bottom two-thirds of the screen: the furrows and wavy borders from detail pass 2 are too subtle at gameplay distance, and each render quad samples a single colour from a 150 m field cell, so a whole screen of near ground can share one colour. Visuals only — no flight model, HUD, missions, controls, scoring or touch changes. Files touched: `game/src/terrain.js`, `game/src/render.js`. `main.ts`, `vendor/`, `shots.json`, `serve.ts` untouched. Not submitted. Cache-bust `?v=final1` kept on every module import.
+
+- **Smaller plots:** field cells 150 m → 55 m (warp 80 m → 30 m), so at any altitude the ground is many little varied plots, never one big flat colour.
+- **Denser ground mesh:** column edges 14 → 22 (mid-range edges added), so near-ground quads are smaller and each samples its own colour.
+- **Per-quad tint:** each quad gets a deterministic ±11% brightness tint (hash of its midpoint), so neighbouring quads never share one flat colour even inside a single field.
+- **Stronger furrows:** 4 faint lines (0.07 alpha) → 5 lines at 0.13 alpha, 2 px, range 900 m; direction hash now matches the 55 m cells.
+- **Mottling:** big on-screen near quads (area > 9000 px², f0 < 700 m) get 6 deterministic speckles each, clipped to the quad — no near quad is one flat colour anymore.
+- **Diagonal hedgerow:** a diagonal pine line crosses the whole valley (band where (x + 0.45·z) wraps every 420 m), joining the road and river as a non-grid feature. The renderer already skips trees on the strip, so the line never lands on the runway.
+- **Self-caught bug during the pass:** the first tint cut fed `haze()`/`shade()` rgb() output back into `haze()`, which parses as NaN — canvas silently keeps a stale fillStyle and the whole ground rendered black. Caught by visual inspection of the new screenshots (all three showed black ground); fixed with a hex-returning `mixHex()` mixer and a comment warning never to feed rgb() into haze()/shade() again. The black-ground frames were never shown to febri.
+
+## Verification (terrain fix)
+
+- **Headless flight tests** (`/tmp/skyline-test.mjs`): ALL PASSED, deterministic (mission 0 score 1653 = 1653; mission 1 8/10, mission 2 6/6; reckless crashes; fuel-empty engine-out).
+- **Screenshots** (CDP driver `/tmp/skyline-shots.mjs`, Chrome 158, 1280×720 JPEG q82): **4/4 PASS, 0 console/page errors** — 1-start (bright fields, windmill, compact banner), 2-play (Canyon Run: rock strata, patchwork valley floor, river, ring 2/10), 3-win, 4-loss. Mobile 390×844 DPR 2 touch test **PASSED** (tap starts, stick banks −61.6°, throttle 0.77, 0 errors).
+- **Altitude shot** (`/tmp/skyline-altitude.mjs`, live keyboard flight, Ring Run, 175 FT, banked — the same framing as febri's video): `verification/altitude-play.jpg`, 0 errors. Visually inspected: the ground is many small varied plots with furrows, trees, houses and a diagonal tree line — no single flat colour area anywhere near the size of the square in his video. The squares are gone from altitude. Honest caveat: in the mobile shot, banked hard at 140 FT over the strip-side grass, the near grass is still one large same-tone area — but it now reads as textured grass (furrows, speckles, plot boundaries) rather than a flat square.
+- **Dossier gate**: `MAKEFUN_OUTPUT_DIR=/tmp/skyline-out5 node main.ts` → exit 0, "game/ 10 files (128,271 bytes), screenshots/ 4 files, dossier.json 696,100 bytes" (limit 1.5 MiB).
+- **NOT submitted** — submission waits for febri's order. No money spent (free entry).
