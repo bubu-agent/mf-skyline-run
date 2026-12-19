@@ -1,7 +1,7 @@
 // Procedural terrain: rolling hills, a winding river, patchwork fields, pine forest and
 // mountain ridges — all from a seeded hash, so the same mission seed always builds the
 // same valley. No images, no assets: every colour and silhouette is computed here.
-import { PALETTE } from './config.js?v=final6';
+import { PALETTE } from './config.js?v=final7';
 
 /** Deterministic 2D value noise in [0, 1): smooth hills from a seeded integer hash. */
 function hash2(ix, iz, seed) {
@@ -166,13 +166,21 @@ export function createTerrain(mission) {
     return 0.5 + 0.5 * hash2(cx, cz, seed + 22);
   }
 
-  /** A far mountain ridge silhouette: height in metres at screen fraction u (0..1). */
+  /** A far mountain ridge silhouette: height in metres at screen fraction u (0..1).
+   *  Sampled on a circle, so the silhouette is seamless where it wraps: u=0
+   *  and u=1 give the same height. The old version sampled noise2 along a
+   *  straight line, so h(0) != h(1) (up to 62 m apart on Island Hop) and the
+   *  ridge had a vertical step that swept across the screen whenever the
+   *  plane turned — a mountain that visibly breaks mid-turn. */
   function ridgeHeight(u, layer) {
     const s = seed + layer * 101;
+    const a = u * Math.PI * 2;
+    const cx = Math.cos(a);
+    const cz = Math.sin(a);
     return (
       60 +
-      90 * noise2(u * 5 + layer * 3.1, 2.7, s) +
-      60 * noise2(u * 11 + layer * 7.7, 8.3, s + 3)
+      90 * noise2(cx * 2.5 + layer * 3.1, cz * 2.5 + 2.7, s) +
+      60 * noise2(cx * 5.5 + layer * 7.7, cz * 5.5 + 8.3, s + 3)
     );
   }
 

@@ -5,7 +5,7 @@
 // dead level and the world sits still while the plane does all the banking,
 // and the ground is projected quad by quad from the terrain's own height
 // function. The HUD and panels are drawn unrotated on top.
-import { FIELD, FOCAL, FONT, PALETTE, RING, RUNWAY, VIEW_DISTANCE } from './config.js?v=final6';
+import { FIELD, FOCAL, FONT, PALETTE, RING, RUNWAY, VIEW_DISTANCE } from './config.js?v=final7';
 
 export const SCREEN_TITLE = 'title';
 export const SCREEN_PLAY = 'play';
@@ -626,7 +626,12 @@ export function createRenderer(canvas) {
       // ground shadow — big enough to read as trees, not tiny triangles.
       if (f0 < TREE_RANGE) {
         const step = 64;
-        for (let wx = Math.floor((proj.camX - 500) / step) * step; wx < proj.camX + 500; wx += step) {
+        // Same half-width as the ground mesh: the old ±500 m range stopped
+        // the trees at a vertical line short of the screen edges at far
+        // distance, and cut the west forest patch off entirely whenever the
+        // plane flew east of it — trees popped in and out as the plane
+        // moved and turned.
+        for (let wx = Math.floor((proj.camX - GROUND_HALF) / step) * step; wx < proj.camX + GROUND_HALF; wx += step) {
           // The drawn position first, then the tree lookup at that cell — the
           // old code sampled the hash cell at (wx, camZ + f0), which is only
           // the drawn cell while heading north; on a turn the trees jumped to
@@ -667,7 +672,9 @@ export function createRenderer(canvas) {
       // Slice membership is by forward distance from the camera, not world-z
       // (the old world-z test put houses in the wrong slice — or no slice —
       // whenever the plane turned away from north, so they vanished mid-turn).
-      if (f0 < 1600) {
+      // The range runs to 2400 m so houses fade out by size (~5 px) instead
+      // of popping out at a 1600 m wall mid-turn.
+      if (f0 < 2400) {
         for (const house of state.terrain.houses) {
           const hf = (house.x - proj.camX) * proj.sinH + (house.z - proj.camZ) * proj.cosH;
           if (hf < f0 || hf >= f1) continue;
@@ -731,8 +738,10 @@ export function createRenderer(canvas) {
       }
       // Landmarks in this slice: windmill, watchtower, lighthouse — billboards
       // big enough to read as places, drawn in depth order with the houses.
-      // Same forward-distance slice test as the houses (see above).
-      if (f0 < 2000) {
+      // Same forward-distance slice test as the houses (see above). The range
+      // runs to the view distance so a landmark fades out by size (~4 px)
+      // instead of popping out at a 2000 m wall mid-turn.
+      if (f0 < VIEW_DISTANCE) {
         for (const lm of state.terrain.landmarks) {
           const lf = (lm.x - proj.camX) * proj.sinH + (lm.z - proj.camZ) * proj.cosH;
           if (lf < f0 || lf >= f1) continue;
