@@ -39,6 +39,40 @@ export function createInput(target) {
   let steering = false;
   let steerBank = 0;
   let steerPitch = 0;
+  // Touch controls (drawn on the canvas by the renderer): a stick bottom-left,
+  // a throttle slider bottom-right, a pause button top-right. Positions are in
+  // logical 1280xFIELD.height coordinates, matching the renderer.
+  let touchSeen = false;
+  let stickPointerId = null;
+  let throttlePointerId = null;
+  let stickX = 0;
+  let stickY = 0;
+  let throttle = 0;
+  let throttleTouched = false;
+
+  const stickCenter = () => ({ x: 170, y: FIELD.height - 300 });
+  const stickRadius = () => 110;
+  const throttleZone = () => ({ x0: FIELD.width - 190, x1: FIELD.width - 90, y0: FIELD.height - 480, y1: FIELD.height - 200 });
+  const pauseButton = () => ({ x: FIELD.width - 60, y: 170, r: 44 });
+
+  function updateStick(p) {
+    const c = stickCenter();
+    let dx = (p.x - c.x) / 80;
+    let dy = (p.y - c.y) / 80;
+    const mag = Math.hypot(dx, dy);
+    if (mag > 1) {
+      dx /= mag;
+      dy /= mag;
+    }
+    stickX = dx;
+    stickY = -dy;
+  }
+
+  function updateThrottle(p) {
+    const z = throttleZone();
+    throttle = Math.max(0, Math.min(1, 1 - (p.y - z.y0) / (z.y1 - z.y0)));
+    throttleTouched = true;
+  }
 
   function toLocal(event) {
     const rect = target.getBoundingClientRect();
@@ -89,6 +123,10 @@ export function createInput(target) {
     throttleUp = false;
     throttleDown = false;
     steering = false;
+    stickPointerId = null;
+    throttlePointerId = null;
+    stickX = 0;
+    stickY = 0;
   });
 
   function steerTo(event) {
@@ -98,6 +136,33 @@ export function createInput(target) {
   }
 
   target.addEventListener('pointerdown', (event) => {
+    if (event.pointerType === 'touch') {
+      touchSeen = true;
+      const p = toLocal(event);
+      const pb = pauseButton();
+      if (Math.hypot(p.x - pb.x, p.y - pb.y) < pb.r) {
+        actions |= ACTION_PAUSE;
+        return;
+      }
+      const sc = stickCenter();
+      if (Math.hypot(p.x - sc.x, p.y - sc.y) < stickRadius()) {
+        stickPointerId = event.pointerId;
+        updateStick(p);
+        actions |= ACTION_CONFIRM;
+        return;
+      }
+      const tz = throttleZone();
+      if (p.x >= tz.x0 && p.x <= tz.x1 && p.y >= tz.y0 && p.y <= tz.y1) {
+        throttlePointerId = event.pointerId;
+        updateThrottle(p);
+        actions |= ACTION_CONFIRM;
+        return;
+      }
+      // A tap anywhere else: start / confirm, but do not steer — steering on
+      // touch comes from the stick only.
+      actions |= ACTION_CONFIRM;
+      return;
+    }
     actions |= ACTION_CONFIRM;
     steering = true;
     try {
@@ -108,9 +173,28 @@ export function createInput(target) {
     steerTo(event);
   });
   target.addEventListener('pointermove', (event) => {
+    if (event.pointerId === stickPointerId) {
+      updateStick(toLocal(event));
+      return;
+    }
+    if (event.pointerId === throttlePointerId) {
+      updateThrottle(toLocal(event));
+      return;
+    }
     if (steering) steerTo(event);
   });
-  function endSteer() {
+  function endSteer(event) {
+    if (event.pointerId === stickPointerId) {
+      stickPointerId = null;
+      stickX = 0;
+      stickY = 0;
+      return;
+    }
+    if (event.pointerId === throttlePointerId) {
+      // Throttle is a setting, not spring-loaded: it stays where it was left.
+      throttlePointerId = null;
+      return;
+    }
     steering = false;
     steerBank = 0;
     steerPitch = 0;
@@ -122,6 +206,7 @@ export function createInput(target) {
   return {
     /** Steering for this frame: bank and pitch in -1..1, throttle held keys. */
     steering() {
+      if (stickPointerId !== null) return { bank: stickX, pitch: stickY, throttleUp, throttleDown };
       if (steering) return { bank: steerBank, pitch: steerPitch, throttleUp, throttleDown };
       return {
         bank: (bankRight ? 1 : 0) - (bankLeft ? 1 : 0),
@@ -135,6 +220,24 @@ export function createInput(target) {
       const taken = actions;
       actions = 0;
       return taken;
+    },
+    /** True once the player has touched the screen: the on-screen controls show. */
+    isTouch() {
+      return touchSeen;
+    },
+    /** Throttle set by the touch slider (0..1), or null until it is touched —
+     *  so keyboard players on touch-capable laptops are never overridden. */
+    touchThrottle() {
+      return throttleTouched ? throttle : null;
+    },
+    /** The touch-control state the renderer draws. */
+    touchControls() {
+      return {
+        isTouch: touchSeen,
+        stick: { x: stickX, y: stickY, active: stickPointerId !== null },
+        throttle,
+        throttleActive: throttlePointerId !== null,
+      };
     },
   };
 }

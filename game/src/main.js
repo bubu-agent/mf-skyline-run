@@ -71,7 +71,7 @@ function runShot(name) {
   });
   let painted = 0;
   function paint() {
-    renderer.draw(world.state, scene.screen, scene.best, { time: 3.2, floaters: [] });
+    renderer.draw(world.state, scene.screen, scene.best, { time: 3.2, floaters: [], touch: null });
     painted += 1;
     if (painted < 2) requestAnimationFrame(paint);
     else window.__shotReady = true;
@@ -145,10 +145,21 @@ function runGame() {
 
   function step() {
     if (screen === SCREEN_TITLE) {
-      world.step(STEP, world.pilot('fly'), true);
+      // Title backdrop: fly straight and level down the valley (full throttle,
+      // no banking) so the backdrop never reads as a tilted, broken world —
+      // on a tall phone screen a banked title backdrop looks like a bug.
+      world.step(STEP, { bank: 0, pitch: 0, throttleUp: true, throttleDown: false }, true);
       return;
     }
-    const events = world.step(STEP, input.steering(), false);
+    const steeringInput = input.steering();
+    // Touch throttle: drive the throttle toward the slider's setting, using
+    // the same throttle-up/down mechanics as the keyboard.
+    const touchThrottle = input.touchThrottle();
+    if (touchThrottle !== null) {
+      steeringInput.throttleUp = touchThrottle > world.state.plane.throttle + 0.03;
+      steeringInput.throttleDown = touchThrottle < world.state.plane.throttle - 0.03;
+    }
+    const events = world.step(STEP, steeringInput, false);
     if (events & EVENT_RING) {
       addFloater('+100 RING', '#58d68d');
       sound.ring();
@@ -194,7 +205,7 @@ function runGame() {
     stepFloaters(dt);
     const plane = world.state.plane;
     sound.update(plane.speed, plane.throttle, plane.onGround, screen === SCREEN_PLAY);
-    renderer.draw(world.state, screen, best, { time, floaters });
+    renderer.draw(world.state, screen, best, { time, floaters, touch: input.touchControls() });
   }
 
   // Leaving the tab pauses a running game rather than letting the valley fly by unseen.
@@ -215,6 +226,9 @@ function runGame() {
     speed: world.state.plane.speed,
     alt: world.state.plane.alt,
     fuel: world.state.plane.fuel,
+    throttle: world.state.plane.throttle,
+    bank: world.state.plane.bank,
+    pitch: world.state.plane.pitch,
     crashed: world.state.plane.crashed,
     z: world.state.plane.z,
   });

@@ -37,6 +37,16 @@ export function riverDistance(x, z) {
   return Math.abs(x - riverX(z));
 }
 
+/** The dirt road's centreline x at distance z: winds along the east side of the valley. */
+export function roadX(z) {
+  return 300 + 110 * Math.sin(z * 0.0011 + 2.3) + 40 * Math.sin(z * 0.0031 + 0.6);
+}
+
+/** Distance from (x, z) to the dirt road centreline, in metres. */
+export function roadDistance(x, z) {
+  return Math.abs(x - roadX(z));
+}
+
 export function createTerrain(mission) {
   const seed = mission.seed;
   const valleyHalf = mission.valleyHalf;
@@ -63,9 +73,13 @@ export function createTerrain(mission) {
     return h;
   }
 
-  /** Which patchwork-field colour a ground cell (x, z) has. */
+/** Which patchwork-field colour a ground cell (x, z) has. The cell grid is warped
+   *  by slow noise, so field boundaries run diagonal and wavy instead of lining up
+   *  in 130 m squares. */
   function fieldColor(x, z) {
-    const cell = Math.floor(x / 130) + Math.floor(z / 130) * 7;
+    const wx = x + 80 * noise2(x * 0.0016 + 11, z * 0.0016 + 3, seed + 41);
+    const wz = z + 80 * noise2(x * 0.0016 + 5, z * 0.0016 + 9, seed + 43);
+    const cell = Math.floor(wx / 150) + Math.floor(wz / 150) * 7;
     const pick = hash2(cell, 31, seed);
     if (pick < 0.24) return PALETTE.fieldA;
     if (pick < 0.48) return PALETTE.fieldB;
@@ -74,17 +88,32 @@ export function createTerrain(mission) {
     return PALETTE.fieldE;
   }
 
-  /** The ground colour at (x, z): river water, sandy bank, or the field patch. */
+  /** The ground colour at (x, z): river water, sandy bank, dirt road, or the field patch. */
   function groundColor(x, z) {
     const rd = riverDistance(x, z);
     if (rd < 13) return PALETTE.river;
     if (rd < 20) return PALETTE.riverBank;
+    if (roadDistance(x, z) < 7) return PALETTE.road;
     return fieldColor(x, z);
   }
 
-  /** Is there a pine at ground cell (cx, cz)? Returns a size 0..1, or 0 for none. */
+  /** Is there a pine at ground cell (cx, cz)? Returns a size 0..1.3, or 0 for none.
+   *  Pines cluster in a forest patch on the west slope and in lines along the road
+   *  and the river banks, so they read as trees and tree lines instead of lone dots. */
   function treeAt(cx, cz) {
+    const wx = cx * 64;
+    const wz = cz * 64;
     const r = hash2(cx, cz, seed + 21);
+    // Forest patch: dense pines on the west slope, z 900..1900.
+    if (wx > -520 && wx < -180 && wz > 900 && wz < 1900) {
+      if (r < 0.28) return 0;
+      return 0.8 + 0.5 * hash2(cx, cz, seed + 22);
+    }
+    // Tree lines along the dirt road and the river banks.
+    if (Math.abs(wx - roadX(wz)) < 28 || (riverDistance(wx, wz) > 24 && riverDistance(wx, wz) < 70)) {
+      if (r < 0.45) return 0;
+      return 0.6 + 0.5 * hash2(cx, cz, seed + 22);
+    }
     if (r < 0.62) return 0;
     return 0.5 + 0.5 * hash2(cx, cz, seed + 22);
   }
@@ -99,6 +128,39 @@ export function createTerrain(mission) {
     );
   }
 
+  /** Houses: a small village beside the departure strip and two farmsteads out in
+   *  the fields. Each house is { x, z, w, h, wall, roof, barn }. Placement skips
+   *  the strip (|x| < 44) and the river banks, so the village has a natural gap
+   *  where the river winds through it. */
+  const houses = [];
+  function addHouse(x, z, w, h, wall, roof, barn = false) {
+    if (Math.abs(x) < 44) return;
+    if (riverDistance(x, z) < 34) return;
+    houses.push({ x, z, w, h, wall, roof, barn });
+  }
+  const villageWalls = [PALETTE.houseWallA, PALETTE.houseWallB, PALETTE.houseWallC, PALETTE.houseWallD];
+  const villageRoofs = [PALETTE.roofRed, PALETTE.roofSlate, PALETTE.roofBrown];
+  for (let row = 0; row < 4; row += 1) {
+    for (let col = 0; col < 4; col += 1) {
+      const hx = 90 + col * 62 + (hash2(col, row, seed + 51) - 0.5) * 24;
+      const hz = 140 + row * 105 + (hash2(row, col, seed + 52) - 0.5) * 30;
+      const pick = hash2(col * 3 + row, 7, seed + 53);
+      addHouse(hx, hz, 12 + pick * 5, 8 + pick * 3, villageWalls[(col + row) % 4], villageRoofs[(col * 2 + row) % 3]);
+    }
+  }
+  // Farmsteads out in the fields: a house and a barn each, spread along the
+  // flight path so houses are visible from the air, not just by the strip.
+  addHouse(-280, 1400, 14, 9, PALETTE.houseWallB, PALETTE.roofRed);
+  addHouse(-252, 1426, 20, 8, PALETTE.barnRed, PALETTE.roofSlate, true);
+  addHouse(320, 2600, 13, 9, PALETTE.houseWallA, PALETTE.roofBrown);
+  addHouse(352, 2624, 18, 8, PALETTE.barnRed, PALETTE.roofRed, true);
+  addHouse(280, 1800, 15, 10, PALETTE.houseWallC, PALETTE.roofRed);
+  addHouse(308, 1826, 19, 8, PALETTE.barnRed, PALETTE.roofBrown, true);
+  addHouse(-320, 1900, 14, 9, PALETTE.houseWallD, PALETTE.roofSlate);
+  addHouse(-292, 1926, 18, 8, PALETTE.barnRed, PALETTE.roofRed, true);
+  addHouse(-200, 3200, 15, 10, PALETTE.houseWallA, PALETTE.roofBrown);
+  addHouse(240, 3400, 14, 9, PALETTE.houseWallB, PALETTE.roofRed);
+
   /** Clouds: fixed puffs in world space, drifting slowly with the wind. */
   const clouds = [];
   for (let i = 0; i < 26; i += 1) {
@@ -110,5 +172,5 @@ export function createTerrain(mission) {
     });
   }
 
-  return { heightAt, groundColor, fieldColor, treeAt, ridgeHeight, riverX, clouds };
+  return { heightAt, groundColor, fieldColor, treeAt, ridgeHeight, riverX, roadX, roadDistance, houses, clouds };
 }

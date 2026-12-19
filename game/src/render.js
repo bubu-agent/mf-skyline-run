@@ -75,6 +75,13 @@ export function createRenderer(canvas) {
     const height = Math.round(window.innerHeight * ratio);
     canvas.width = width;
     canvas.height = height;
+    // Portrait phones: grow the logical field taller so the world fills the
+    // screen instead of letterboxing into a thin strip with black bars above
+    // and below. Width stays 1280, so the HUD and the chase view keep their
+    // layout; on a 16:9 window this is exactly 720, unchanged.
+    const cssW = Math.max(1, window.innerWidth);
+    const cssH = Math.max(1, window.innerHeight);
+    FIELD.height = Math.max(720, Math.round((1280 * cssH) / cssW));
     view.scale = Math.min(width / FIELD.width, height / FIELD.height);
     view.x = (width - FIELD.width * view.scale) / 2;
     view.y = (height - FIELD.height * view.scale) / 2;
@@ -166,14 +173,14 @@ export function createRenderer(canvas) {
   }
 
   function drawSky(state, horizonY) {
-    const grad = context.createLinearGradient(0, 0, 0, FIELD.height);
+    // The gradient is anchored to the horizon (not to the bottom of the field),
+    // so the warm band hugs the horizon on any screen shape, portrait included.
+    const grad = context.createLinearGradient(0, 0, 0, horizonY + 60);
     grad.addColorStop(0, PALETTE.skyDeep);
-    grad.addColorStop(0.22, PALETTE.skyTop);
-    grad.addColorStop(0.45, PALETTE.skyMid);
-    grad.addColorStop(0.58, PALETTE.skyLow);
-    grad.addColorStop(0.63, PALETTE.horizonGlow);
-    grad.addColorStop(0.66, '#e8b98a');
-    grad.addColorStop(1, '#7a6a58');
+    grad.addColorStop(0.45, PALETTE.skyTop);
+    grad.addColorStop(0.8, PALETTE.skyMid);
+    grad.addColorStop(0.93, PALETTE.skyLow);
+    grad.addColorStop(1, PALETTE.horizonGlow);
     context.fillStyle = grad;
     context.fillRect(-40, -40, FIELD.width + 80, FIELD.height + 80);
     // Warm haze hugging the horizon, so the sky melts into the valley.
@@ -341,20 +348,32 @@ export function createRenderer(canvas) {
             context.lineTo(corners[1].x, corners[1].y);
             context.stroke();
           } else {
-            // Crop furrows across the field, clipped to the quad.
+            // Crop furrows across the field, clipped to the quad. The row
+            // direction varies per field (hash of the cell), so neighbouring
+            // fields read as different crops instead of one striped sheet.
             if (f0 < 1200) {
               context.save();
               context.clip(quad);
               context.strokeStyle = 'rgba(0, 0, 0, 0.07)';
               context.lineWidth = 1.5;
-              for (const t of [0.3, 0.55, 0.8]) {
-                const lx = corners[0].x + (corners[3].x - corners[0].x) * t;
-                const ly = corners[0].y + (corners[3].y - corners[0].y) * t;
-                const rx = corners[1].x + (corners[2].x - corners[1].x) * t;
-                const ry = corners[1].y + (corners[2].y - corners[1].y) * t;
+              const alongZ = hash01(mid.x / 150, mid.z / 150) > 0.5;
+              for (const t of [0.2, 0.4, 0.6, 0.8]) {
                 context.beginPath();
-                context.moveTo(lx, ly);
-                context.lineTo(rx, ry);
+                if (alongZ) {
+                  const lx = corners[0].x + (corners[3].x - corners[0].x) * t;
+                  const ly = corners[0].y + (corners[3].y - corners[0].y) * t;
+                  const rx = corners[1].x + (corners[2].x - corners[1].x) * t;
+                  const ry = corners[1].y + (corners[2].y - corners[1].y) * t;
+                  context.moveTo(lx, ly);
+                  context.lineTo(rx, ry);
+                } else {
+                  const tx = corners[0].x + (corners[1].x - corners[0].x) * t;
+                  const ty = corners[0].y + (corners[1].y - corners[0].y) * t;
+                  const bx = corners[3].x + (corners[2].x - corners[3].x) * t;
+                  const by = corners[3].y + (corners[2].y - corners[3].y) * t;
+                  context.moveTo(tx, ty);
+                  context.lineTo(bx, by);
+                }
                 context.stroke();
               }
               context.restore();
@@ -378,7 +397,8 @@ export function createRenderer(canvas) {
           }
         }
       }
-      // Pines on the near ground: one per hash cell, as small billboards.
+      // Pines on the near ground: one per hash cell, as tall billboards with a
+      // ground shadow — big enough to read as trees, not tiny triangles.
       if (f0 < TREE_RANGE) {
         const step = 64;
         for (let wx = Math.floor((proj.camX - 500) / step) * step; wx < proj.camX + 500; wx += step) {
@@ -391,9 +411,14 @@ export function createRenderer(canvas) {
           if (stripColor(w.x, w.z, state)) continue;
           const p = proj.point(w.x, g, w.z);
           if (!p) continue;
-          const hgt = 13 * size * p.s;
-          if (hgt < 2 || hgt > 200) continue;
-          const wd = hgt * 0.55;
+          const hgt = 20 * size * p.s;
+          if (hgt < 2 || hgt > 260) continue;
+          const wd = hgt * 0.62;
+          // Soft shadow on the ground under the tree.
+          context.fillStyle = 'rgba(10, 20, 10, 0.28)';
+          context.beginPath();
+          context.ellipse(p.x, p.y, wd * 0.7, Math.max(1.5, wd * 0.16), 0, 0, Math.PI * 2);
+          context.fill();
           // Trunk, then three stacked canopy tiers: dark base, mid green, lit tip.
           context.fillStyle = '#4a3626';
           context.fillRect(p.x - wd * 0.07, p.y - hgt * 0.28, wd * 0.14, hgt * 0.28);
@@ -413,20 +438,82 @@ export function createRenderer(canvas) {
           }
         }
       }
+      // Houses in this slice: walls, pitched roof, chimney, door and windows —
+      // drawn as billboards big enough to read as houses, not coloured dots.
+      if (f0 < 1600) {
+        for (const house of state.terrain.houses) {
+          if (house.z < proj.camZ + f0 || house.z >= proj.camZ + f1) continue;
+          const g = groundHeight(house.x, house.z);
+          const p = proj.point(house.x, g, house.z);
+          if (!p) continue;
+          const w = house.w * p.s;
+          const ht = house.h * p.s;
+          if (w < 5 || ht < 4) continue;
+          // Ground shadow under the house.
+          context.fillStyle = 'rgba(10, 20, 10, 0.25)';
+          context.beginPath();
+          context.ellipse(p.x, p.y, w * 0.62, Math.max(1.5, w * 0.1), 0, 0, Math.PI * 2);
+          context.fill();
+          const wallH = ht * 0.55;
+          // Walls, sunlit left half and shaded right half.
+          context.fillStyle = house.wall;
+          context.fillRect(p.x - w / 2, p.y - wallH, w, wallH);
+          context.fillStyle = 'rgba(20, 16, 10, 0.16)';
+          context.fillRect(p.x, p.y - wallH, w / 2, wallH);
+          // Pitched roof with an overhang, plus a chimney.
+          context.fillStyle = house.roof;
+          context.beginPath();
+          context.moveTo(p.x - w / 2 - w * 0.08, p.y - wallH);
+          context.lineTo(p.x, p.y - ht);
+          context.lineTo(p.x + w / 2 + w * 0.08, p.y - wallH);
+          context.closePath();
+          context.fill();
+          context.fillStyle = shade(house.roof, 0.3);
+          context.beginPath();
+          context.moveTo(p.x, p.y - ht);
+          context.lineTo(p.x + w / 2 + w * 0.08, p.y - wallH);
+          context.lineTo(p.x + w / 2 + w * 0.08, p.y - wallH * 0.92);
+          context.lineTo(p.x, p.y - ht * 0.96);
+          context.closePath();
+          context.fill();
+          context.fillStyle = '#8a7a6a';
+          context.fillRect(p.x + w * 0.22, p.y - ht * 0.92, w * 0.09, ht * 0.3);
+          if (house.barn) {
+            // Big barn door.
+            context.fillStyle = '#4a3226';
+            context.fillRect(p.x - w * 0.2, p.y - wallH * 0.85, w * 0.4, wallH * 0.85);
+            context.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+            context.lineWidth = Math.max(1, w * 0.03);
+            context.beginPath();
+            context.moveTo(p.x - w * 0.2, p.y - wallH * 0.85);
+            context.lineTo(p.x + w * 0.2, p.y);
+            context.moveTo(p.x + w * 0.2, p.y - wallH * 0.85);
+            context.lineTo(p.x - w * 0.2, p.y);
+            context.stroke();
+          } else {
+            // Door in the middle, one window each side.
+            context.fillStyle = '#4a3226';
+            context.fillRect(p.x - w * 0.07, p.y - wallH * 0.62, w * 0.14, wallH * 0.62);
+            context.fillStyle = '#bfe3f2';
+            context.fillRect(p.x - w * 0.36, p.y - wallH * 0.72, w * 0.16, wallH * 0.34);
+            context.fillRect(p.x + w * 0.2, p.y - wallH * 0.72, w * 0.16, wallH * 0.34);
+            context.strokeStyle = 'rgba(40, 30, 20, 0.5)';
+            context.lineWidth = Math.max(1, w * 0.02);
+            context.strokeRect(p.x - w * 0.36, p.y - wallH * 0.72, w * 0.16, wallH * 0.34);
+            context.strokeRect(p.x + w * 0.2, p.y - wallH * 0.72, w * 0.16, wallH * 0.34);
+          }
+        }
+      }
     }
   }
 
   function drawClouds(state, proj) {
-    // Layered puffs: a shaded base, then bright gradient domes on top, so each
-    // cloud reads as a lit volume instead of a flat ellipse.
-    const puffs = [
-      { dx: 0, dy: 0, r: 1 },
-      { dx: -0.55, dy: 0.12, r: 0.62 },
-      { dx: 0.55, dy: 0.12, r: 0.62 },
-      { dx: -0.28, dy: -0.14, r: 0.7 },
-      { dx: 0.28, dy: -0.1, r: 0.66 },
-    ];
-    for (const cloud of state.terrain.clouds) {
+    // Billowing cumulus: each cloud is a cluster of overlapping puffs of varied
+    // sizes, laid out from a per-cloud hash so the silhouette is lumpy and
+    // never a perfect circle or a flat ellipse. A shaded, flattened underside
+    // sits under bright domes; every puff is squashed vertically.
+    for (let ci = 0; ci < state.terrain.clouds.length; ci += 1) {
+      const cloud = state.terrain.clouds[ci];
       const p = proj.point(cloud.x, cloud.y, cloud.z);
       if (!p || p.f > VIEW_DISTANCE) continue;
       // Cap the drawn size: a cloud right next to the camera must not smear
@@ -435,22 +522,79 @@ export function createRenderer(canvas) {
       if (size < 4) continue;
       const alpha = clamp(1 - p.f / VIEW_DISTANCE, 0.25, 0.9);
       context.globalAlpha = alpha;
-      // Cool shaded underside first, slightly low.
+      // Shaded underside: a wide, flattened, cool-grey belly.
       context.fillStyle = PALETTE.cloudShade;
       context.beginPath();
-      context.ellipse(p.x, p.y + size * 0.18, size * 0.8, size * 0.2, 0, 0, Math.PI * 2);
+      context.ellipse(p.x, p.y + size * 0.16, size * 0.85, size * 0.22, 0, 0, Math.PI * 2);
       context.fill();
-      // Bright domes with soft radial falloff.
+      // Puffs: a low wide row, a domed middle row, and a tall crown puff.
+      const puffs = [];
+      for (let k = 0; k < 5; k += 1) {
+        const dx = -0.72 + k * 0.36 + (hash01(ci * 7 + k, ci * 3 + 1) - 0.5) * 0.22;
+        puffs.push({ dx, dy: 0.08 + hash01(ci * 5 + k, ci * 11 + 2) * 0.06, r: 0.3 + hash01(ci * 3 + k, ci * 13 + 3) * 0.16 });
+      }
+      for (let k = 0; k < 4; k += 1) {
+        const dx = -0.5 + k * 0.34 + (hash01(ci * 11 + k, ci * 7 + 4) - 0.5) * 0.2;
+        puffs.push({ dx, dy: -0.1 - hash01(ci * 9 + k, ci * 5 + 5) * 0.1, r: 0.36 + hash01(ci * 13 + k, ci * 3 + 6) * 0.2 });
+      }
+      for (let k = 0; k < 2; k += 1) {
+        const dx = -0.18 + k * 0.36 + (hash01(ci * 17 + k, ci * 7 + 7) - 0.5) * 0.16;
+        puffs.push({ dx, dy: -0.3 - hash01(ci * 19 + k, ci * 11 + 8) * 0.08, r: 0.4 + hash01(ci * 23 + k, ci * 5 + 9) * 0.14 });
+      }
       for (const puff of puffs) {
-        softDisc(
-          p.x + puff.dx * size,
-          p.y + puff.dy * size,
-          size * puff.r * 0.52,
-          'rgba(255, 252, 246, 0.95)',
-          'rgba(255, 252, 246, 0)',
-        );
+        const cxp = p.x + puff.dx * size;
+        const cyp = p.y + puff.dy * size;
+        const pr = size * puff.r;
+        context.save();
+        context.translate(cxp, cyp);
+        context.scale(1, 0.62);
+        const g = context.createRadialGradient(0, 0, pr * 0.1, 0, 0, pr);
+        g.addColorStop(0, 'rgba(255, 252, 246, 0.95)');
+        g.addColorStop(0.75, 'rgba(255, 250, 240, 0.75)');
+        g.addColorStop(1, 'rgba(255, 250, 240, 0)');
+        context.fillStyle = g;
+        context.beginPath();
+        context.arc(0, 0, pr, 0, Math.PI * 2);
+        context.fill();
+        context.restore();
       }
       context.globalAlpha = 1;
+    }
+  }
+
+  function drawRoad(state, proj) {
+    // The dirt road as a projected ribbon on the ground, with darker edges and
+    // a wooden bridge where it crosses the river.
+    function roadQuad(x0, z0, x1, z1, color, lift) {
+      const corners = [];
+      for (const [x, z] of [[x0, z0], [x1, z0], [x1, z1], [x0, z1]]) {
+        const g = state.groundHeight(x, z);
+        const p = proj.point(x, g + (lift ?? 0.12), z);
+        if (!p) return;
+        corners.push(p);
+      }
+      context.fillStyle = color;
+      context.beginPath();
+      context.moveTo(corners[0].x, corners[0].y);
+      for (let k = 1; k < 4; k += 1) context.lineTo(corners[k].x, corners[k].y);
+      context.closePath();
+      context.fill();
+    }
+    const zStart = Math.max(0, proj.camZ + 8);
+    const zEnd = Math.min(proj.camZ + 1800, 6000);
+    for (let z = Math.floor(zStart / 34) * 34; z < zEnd; z += 34) {
+      const cx = state.terrain.roadX(z + 17);
+      const rx = state.terrain.riverX(z + 17);
+      if (Math.abs(cx - rx) < 18) {
+        // Bridge over the river: a wider plank deck with rails.
+        roadQuad(cx - 10, z, cx + 10, z + 34, PALETTE.bridge, 0.4);
+        roadQuad(cx - 10, z, cx - 8, z + 34, '#5d4630', 0.55);
+        roadQuad(cx + 8, z, cx + 10, z + 34, '#5d4630', 0.55);
+      } else {
+        roadQuad(cx - 7, z, cx + 7, z + 34, PALETTE.road, 0.12);
+        roadQuad(cx - 7, z, cx - 5, z + 34, PALETTE.roadEdge, 0.14);
+        roadQuad(cx + 5, z, cx + 7, z + 34, PALETTE.roadEdge, 0.14);
+      }
     }
   }
 
@@ -598,7 +742,9 @@ export function createRenderer(canvas) {
         context.fill();
       }
       if (isNext && p.f < 2200) {
-        plainText(`RING ${i + 1}/${state.rings.length} · ${Math.round(p.f)} m`, p.x, p.y + radius + 26, 20, PALETTE.hudAmber, 'center');
+        // On a tall portrait field the label scales up so it stays readable.
+        const labelSize = Math.round(20 * Math.min(1.8, FIELD.height / 720));
+        plainText(`RING ${i + 1}/${state.rings.length} · ${Math.round(p.f)} m`, p.x, p.y + radius + 26, labelSize, PALETTE.hudAmber, 'center');
       }
       context.restore();
     }
@@ -619,7 +765,11 @@ export function createRenderer(canvas) {
   function drawPlane(state, time) {
     const plane = state.plane;
     const px = CX + plane.bank * 0.35;
-    const py = 452;
+    // The plane sits a fixed distance below the horizon, so on a tall portrait
+    // field she stays in the same place relative to the sky instead of floating
+    // near the top of the screen.
+    const horizonY = FIELD.height * 0.44 - plane.pitch * 5.5;
+    const py = horizonY + 135;
     const roll = plane.bank * DEG * 0.16;
     context.save();
     context.translate(px, py);
@@ -990,18 +1140,20 @@ export function createRenderer(canvas) {
       if (flash) text(msg, CX, 116, 24, PALETTE.hudRed, 'center');
     }
     // Flight-path marker: where the nose is pointed, just above the plane.
+    const horizonY = FIELD.height * 0.44 - plane.pitch * 5.5;
+    const markerY = horizonY + 27;
     context.strokeStyle = PALETTE.hudGreen;
     context.lineWidth = 2;
     context.beginPath();
-    context.arc(CX, 452 - 108, 10, 0, Math.PI * 2);
+    context.arc(CX, markerY, 10, 0, Math.PI * 2);
     context.stroke();
     context.beginPath();
-    context.moveTo(CX - 16, 452 - 108);
-    context.lineTo(CX - 8, 452 - 108);
-    context.moveTo(CX + 8, 452 - 108);
-    context.lineTo(CX + 16, 452 - 108);
-    context.moveTo(CX, 452 - 124);
-    context.lineTo(CX, 452 - 116);
+    context.moveTo(CX - 16, markerY);
+    context.lineTo(CX - 8, markerY);
+    context.moveTo(CX + 8, markerY);
+    context.lineTo(CX + 16, markerY);
+    context.moveTo(CX, markerY - 16);
+    context.lineTo(CX, markerY - 8);
     context.stroke();
   }
 
@@ -1013,11 +1165,77 @@ export function createRenderer(canvas) {
     }
   }
 
+  function drawTouchControls(ui) {
+    // On-screen touch controls, drawn on the canvas so they scale with the
+    // game: a stick bottom-left (bank + pitch), a throttle slider
+    // bottom-right, and a pause button top-right. They only appear after the
+    // first touch, so mouse/keyboard players never see them.
+    const t = ui.touch;
+    if (!t || !t.isTouch) return;
+    // Stick: base ring and knob.
+    const sx = 170;
+    const sy = FIELD.height - 300;
+    const sr = 95;
+    context.fillStyle = 'rgba(10, 18, 30, 0.45)';
+    context.beginPath();
+    context.arc(sx, sy, sr, 0, Math.PI * 2);
+    context.fill();
+    context.strokeStyle = 'rgba(143, 184, 216, 0.7)';
+    context.lineWidth = 2;
+    context.stroke();
+    const kx = sx + t.stick.x * (sr - 30);
+    const ky = sy + t.stick.y * (sr - 30);
+    context.fillStyle = 'rgba(234, 244, 255, 0.85)';
+    context.beginPath();
+    context.arc(kx, ky, 30, 0, Math.PI * 2);
+    context.fill();
+    plainText('STICK', sx, sy + sr + 22, 13, PALETTE.hudFrame, 'center');
+    // Throttle slider: track, fill from the bottom, thumb, percent.
+    const tx = FIELD.width - 140;
+    const ty0 = FIELD.height - 460;
+    const th = 240;
+    context.fillStyle = 'rgba(10, 18, 30, 0.45)';
+    roundRect(tx - 27, ty0, 54, th, 12);
+    context.fill();
+    context.strokeStyle = 'rgba(143, 184, 216, 0.7)';
+    context.lineWidth = 2;
+    context.stroke();
+    const fillH = th * t.throttle;
+    context.fillStyle = PALETTE.hudGreen;
+    context.fillRect(tx - 21, ty0 + th - fillH, 42, fillH);
+    const thumbY = ty0 + th - fillH;
+    context.fillStyle = PALETTE.hudText;
+    context.beginPath();
+    context.arc(tx, thumbY, 20, 0, Math.PI * 2);
+    context.fill();
+    plainText('THR', tx, ty0 - 12, 13, PALETTE.hudFrame, 'center');
+    plainText(`${Math.round(t.throttle * 100)}%`, tx, ty0 + th + 22, 13, PALETTE.hudText, 'center');
+    // Pause button, top-right below the altitude panel.
+    const px = FIELD.width - 60;
+    const py = 170;
+    context.fillStyle = 'rgba(10, 18, 30, 0.55)';
+    context.beginPath();
+    context.arc(px, py, 34, 0, Math.PI * 2);
+    context.fill();
+    context.strokeStyle = 'rgba(143, 184, 216, 0.7)';
+    context.lineWidth = 2;
+    context.stroke();
+    context.fillStyle = PALETTE.hudText;
+    context.fillRect(px - 11, py - 12, 8, 24);
+    context.fillRect(px + 3, py - 12, 8, 24);
+  }
+
   function drawPanel(title, lines, prompt, footer) {
     const w = 660;
     const h = 150 + lines.length * 32 + 64;
     const x = (FIELD.width - w) / 2;
     const y = (FIELD.height - h) / 2;
+    // On a tall portrait field the panel scales up so its text stays readable.
+    const panelScale = FIELD.height > 1000 ? 1.5 : 1;
+    context.save();
+    context.translate(FIELD.width / 2, FIELD.height / 2);
+    context.scale(panelScale, panelScale);
+    context.translate(-FIELD.width / 2, -FIELD.height / 2);
     context.fillStyle = PALETTE.panel;
     roundRect(x, y, w, h, 14);
     context.fill();
@@ -1030,6 +1248,7 @@ export function createRenderer(canvas) {
     }
     text(prompt, FIELD.width / 2, y + h - 34, 22, PALETTE.hudAmber, 'center');
     if (footer) plainText(footer, FIELD.width / 2, y + h - 8, 13, PALETTE.muted, 'center');
+    context.restore();
   }
 
   /** Paint one frame: the world, then the HUD or a panel for the screen the game is on. */
@@ -1050,6 +1269,7 @@ export function createRenderer(canvas) {
     drawSky(state, horizonY);
     drawRidges(state, horizonY);
     drawGround(state, proj, horizonY);
+    drawRoad(state, proj);
     drawRunwayMarkings(state, proj);
     drawRunwayProps(state, proj);
     drawClouds(state, proj);
@@ -1058,6 +1278,7 @@ export function createRenderer(canvas) {
     context.restore();
     drawPlane(state, time);
     drawSpeedLines(state);
+    drawTouchControls(ui);
     if (screen === SCREEN_TITLE) {
       const lines = [
         'A bush plane, a valley, and a strip to bring her home.',

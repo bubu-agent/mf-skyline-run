@@ -49,8 +49,21 @@ Visuals only — no gameplay, flight model, HUD layout, missions, controls or sc
 - **HUD:** glass panels got a faint top highlight only; all positions/values unchanged. Crash smoke is now soft-edged instead of hard grey discs.
 - **Fixes during the pass:** `state.terrain.riverDistance` is not exposed on the terrain instance (used `riverX` instead); a module-level `softDisc` helper referenced renderer-local `context` (moved inside `createRenderer`).
 
-## Verification (detail pass)
+## Detail pass 2 (19 Dec 2026, ~20:06 WIB — febri: "semuanya detail pesawat bawahnya nggak detail cuma kotak-kotak doang dan awannya juga cuma bulet-bulet doang" + "gada pepohonan gada perumahannya", plus "game nya juga ngebug parah" di HP)
 
-- **Headless flight tests** (`/tmp/skyline-test.mjs`): ALL PASSED, deterministic (mission 0 score 1653 = 1653).
-- **Screenshots** (same pipeline, Chrome for Testing 158, `?shot=…&seed=1`, 1280×720 JPEG q82): **4/4 PASS, 0 console/page errors** — 1-start (77,115 B), 2-play (115,318 B), 3-win (79,783 B), 4-loss (90,171 B); all four visually inspected after the pass.
-- **Dossier gate**: `MAKEFUN_OUTPUT_DIR=/tmp/skyline-out2 node main.ts` → exit 0, "game/ 10 files (91,115 bytes), screenshots/ 4 files, dossier.json 578,110 bytes" (limit 1.5 MiB).
+Visuals + mobile, no flight model / HUD layout / missions / controls / scoring changes. Files touched: `game/src/terrain.js`, `game/src/render.js`, `game/src/config.js` (palette: road, bridge, house walls/roofs, barn), `game/src/input.js`, `game/src/main.js`, `game/index.html` (viewport). `main.ts`, `vendor/`, `shots.json`, `serve.ts` untouched. Not submitted.
+
+- **Terrain — no more squares:** `fieldColor` warps the cell grid with slow noise, so field boundaries run diagonal and wavy; crop furrows now run in two directions (per-field hash); a winding dirt road (with a wooden bridge where it crosses the river) is drawn as a projected ribbon.
+- **Houses:** a village beside the departure strip (up to 16 houses, filtered clear of the strip and the river) plus five farmsteads along the flight path (house + barn each). Each house is drawn as a billboard: shaded walls, pitched roof with shaded slope, chimney, door, windows; barns get a big cross-braced door.
+- **Trees:** bigger (13 m → 20 m), with ground shadows; a dense forest patch on the west slope (z 900–1900) and tree lines along the road and river banks.
+- **Clouds:** rebuilt as billowing cumulus — 11 puffs per cloud in three rows (low wide row, domed middle, tall crown), varied sizes from a per-cloud hash, each puff vertically squashed with a radial gradient; shaded flattened underside kept.
+- **Mobile layout (the "nge-bug parah" bug):** the logical field height is now dynamic — `FIELD.height = max(720, 1280 * viewportH / viewportW)` — so on a portrait phone the world fills the whole screen instead of letterboxing into a thin strip with black bars. The sky gradient is anchored to the horizon, the plane and flight-path marker sit a fixed distance below the horizon, and panels/ring labels scale up on tall fields. Viewport meta is now `maximum-scale=1, user-scalable=no, viewport-fit=cover`.
+- **Touch controls:** on-screen stick bottom-left (bank + pitch), throttle slider bottom-right (a setting, not spring-loaded), pause button top-right — all drawn on the canvas, appearing after the first touch so keyboard/mouse players never see them. Touch taps outside the controls still start/confirm; the title backdrop now flies straight and level (bank 0) so it never reads as a tilted, broken world on a tall phone.
+- **Fixes during the pass:** `riverDistance` was dropped by accident when the road was added (world.js imports it) — restored; the first cloud rewrite kept flat ellipses as undersides, replaced by the puff-cluster layout.
+
+## Verification (detail pass 2)
+
+- **Headless flight tests** (`/tmp/skyline-test.mjs`): ALL PASSED, deterministic (mission 0 score 1653 = 1653; mission 1 8/10, mission 2 6/6).
+- **Screenshots** (same pipeline, Chrome for Testing 158, `?shot=…&seed=1`, 1280×720 JPEG q82): **4/4 PASS, 0 console/page errors** — 2-play.jpg visually inspected: furrowed fields with wavy boundaries, dirt road, river, layered pines, red-roofed houses + barn, lumpy cumulus — all four of febri's complaints addressed.
+- **Mobile test** (`/tmp/skyline-shots/mobile.mjs`, 390×844, DPR 2, touch): **ALL PASSED** — canvas fills the viewport exactly (390×844), tap starts the mission, stick banks the plane (bank 61.5°), throttle slider spools up (0.83, speed 50 m/s), pause button pauses and resumes, 0 console/page errors. Screenshots `verification/mobile-title.jpg` (level title, readable panel) and `verification/mobile-play.jpg` (game fills the screen, stick + throttle + pause visible, houses and trees ahead) visually inspected.
+- **Dossier gate**: `MAKEFUN_OUTPUT_DIR=/tmp/skyline-out3 node main.ts` → exit 0, "game/ 10 files (110,020 bytes), screenshots/ 4 files, dossier.json 614,620 bytes" (limit 1.5 MiB).
