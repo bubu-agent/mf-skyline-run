@@ -13,6 +13,22 @@ export const SCREEN_OVER = 'over';
 const CX = FIELD.width / 2;
 const DEG = Math.PI / 180;
 
+/** The low western sun: azimuth 250°, elevation ~22°. Light comes from the
+ *  west-south-west, so shadows fall east-north-east, offset by tan(22°) ≈ 0.40
+ *  of the caster's height. Every shadow and sun-shading pass below uses these. */
+const SUN_AZ = 250 * DEG;
+const SUN_ELEV = 22 * DEG;
+/** Unit light vector: from the ground toward the sun. */
+const LIGHT = {
+  x: Math.sin(SUN_AZ) * Math.cos(SUN_ELEV),
+  y: Math.sin(SUN_ELEV),
+  z: Math.cos(SUN_AZ) * Math.cos(SUN_ELEV),
+};
+/** Horizontal direction shadows fall in (opposite the sun's azimuth). */
+const SHADOW_DIR = { x: -Math.sin(SUN_AZ), z: -Math.cos(SUN_AZ) };
+/** Shadow length per metre of caster height. */
+const SHADOW_K = Math.tan(SUN_ELEV);
+
 const GROUND_SLICES = 34;
 const GROUND_HALF = 900;
 /** Ground column edges, dense near the centreline so the 32 m strip reads — and
@@ -144,6 +160,35 @@ export function createRenderer(canvas) {
     context.fill();
   }
 
+  /** A sun-cast ground shadow for a billboard (tree, house, landmark): an
+   *  elongated ellipse from the base point toward the shadow tip — height *
+   *  tan(sun elevation) to the east — instead of a blob straight underneath.
+   *  Falls back to a small blob when the tip projects behind the camera. */
+  function castShadow(proj, wx, wy, wz, height, width) {
+    const base = proj.point(wx, wy, wz);
+    if (!base) return;
+    const tip = proj.point(wx + height * SHADOW_K * SHADOW_DIR.x, wy, wz + height * SHADOW_K * SHADOW_DIR.z);
+    if (!tip) {
+      context.fillStyle = 'rgba(10, 20, 10, 0.25)';
+      context.beginPath();
+      context.ellipse(base.x, base.y, width * 0.7, Math.max(1.5, width * 0.12), 0, 0, Math.PI * 2);
+      context.fill();
+      return;
+    }
+    const mx = (base.x + tip.x) / 2;
+    const my = (base.y + tip.y) / 2;
+    const ang = Math.atan2(tip.y - base.y, tip.x - base.x);
+    const len = Math.hypot(tip.x - base.x, tip.y - base.y) / 2 + width * 0.45;
+    context.save();
+    context.translate(mx, my);
+    context.rotate(ang);
+    context.fillStyle = 'rgba(10, 20, 10, 0.28)';
+    context.beginPath();
+    context.ellipse(0, 0, Math.max(2, len), Math.max(1.5, width * 0.14), 0, 0, Math.PI * 2);
+    context.fill();
+    context.restore();
+  }
+
   function glassPanel(x, y, w, h) {    context.fillStyle = PALETTE.hudGlass;
     roundRect(x, y, w, h, 10);
     context.fill();
@@ -214,6 +259,20 @@ export function createRenderer(canvas) {
     context.fillRect(-40, horizonY - 70, FIELD.width + 80, 116);
     // The sun sits low in the west; its screen spot drifts with the heading.
     const headingDeg = ((state.plane.heading / DEG) % 360 + 360) % 360;
+    // High thin cirrus, drifting slowly with the heading — a second sky layer
+    // so the sky has parallax instead of one flat gradient.
+    for (let i = 0; i < 3; i += 1) {
+      const cy = horizonY - 200 - i * 55;
+      if (cy < 8) continue;
+      const span = FIELD.width + 500;
+      const cx = (((headingDeg * 6 + i * 521) % span) + span) % span - 250;
+      const streak = context.createLinearGradient(cx - 150, 0, cx + 150, 0);
+      streak.addColorStop(0, 'rgba(255, 255, 255, 0)');
+      streak.addColorStop(0.5, `rgba(255, 255, 255, ${0.10 - i * 0.02})`);
+      streak.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      context.fillStyle = streak;
+      context.fillRect(cx - 150, cy, 300, 7 - i * 2);
+    }
     let azDiff = 250 - headingDeg;
     while (azDiff > 180) azDiff -= 360;
     while (azDiff < -180) azDiff += 360;
@@ -326,6 +385,7 @@ export function createRenderer(canvas) {
         const r1 = GROUND_EDGES[c + 1];
         const mid = proj.world((r0 + r1) / 2, (f0 + f1) / 2);
         const corners = [];
+        const ghs = [];
         let ok = true;
         for (const [r, f] of [[r0, f0], [r1, f0], [r1, f1], [r0, f1]]) {
           const w = proj.world(r, f);
@@ -333,6 +393,7 @@ export function createRenderer(canvas) {
           const p = proj.point(w.x, g, w.z);
           if (!p) { ok = false; break; }
           corners.push(p);
+          ghs.push(g);
         }
         if (!ok) continue;
         const strip = stripColor(mid.x, mid.z, state);
@@ -350,30 +411,62 @@ export function createRenderer(canvas) {
         context.fill(quad);
         if (!strip && f0 < 1600) {
           const isRiver = Math.abs(mid.x - state.terrain.riverX(mid.z)) < 20;
-          // Slope relief: ground falling away from the camera catches the low sun,
-          // ground rising away falls into shade — the valley stops looking flat.
-          const wNear = proj.world((r0 + r1) / 2, f0);
-          const wFar = proj.world((r0 + r1) / 2, f1);
-          const slope = groundHeight(wFar.x, wFar.z) - groundHeight(wNear.x, wNear.z);
-          if (slope > 0.6) {
-            context.fillStyle = `rgba(8, 14, 28, ${Math.min(0.16, slope * 0.006)})`;
+          // Lake water at this quad's midpoint (the island is grass, not water).
+          const lake = state.mission.lake;
+          let inLake = false;
+          if (lake) {
+            const lx = (mid.x - lake.x) / lake.rx;
+            const lz = (mid.z - lake.z) / lake.rz;
+            inLake = lx * lx + lz * lz < 1;
+            if (inLake && lake.island) {
+              const ix = (mid.x - lake.island.x) / lake.island.rx;
+              const iz = (mid.z - lake.island.z) / lake.island.rz;
+              if (ix * ix + iz * iz < 1) inLake = false;
+            }
+          }
+          // Directional sun shading: the ground's surface normal (from the four
+          // corner heights already computed) against the low western sun — slopes
+          // facing the sun catch warm light, slopes facing away fall into cool
+          // shade. This is what makes hills and canyon walls read as 3D instead
+          // of flat coloured slabs; it replaces the old camera-slope tint.
+          const dhdr = (ghs[1] - ghs[0]) / Math.max(1, r1 - r0);
+          const dhdf = (ghs[3] - ghs[0]) / Math.max(1, f1 - f0);
+          const gx = dhdr * proj.cosH + dhdf * proj.sinH;
+          const gz = -dhdr * proj.sinH + dhdf * proj.cosH;
+          const nLen = Math.hypot(gx, 1, gz);
+          const diffuse = (-gx * LIGHT.x + LIGHT.y - gz * LIGHT.z) / nLen;
+          const d = diffuse - LIGHT.y;
+          if (d > 0.02) {
+            context.fillStyle = `rgba(255, 238, 196, ${Math.min(0.16, d * 0.9)})`;
             context.fill(quad);
-          } else if (slope < -0.6) {
-            context.fillStyle = `rgba(255, 238, 196, ${Math.min(0.10, -slope * 0.004)})`;
+          } else if (d < -0.02) {
+            context.fillStyle = `rgba(16, 24, 48, ${Math.min(0.22, -d * 1.1)})`;
             context.fill(quad);
           }
           if (isRiver) {
-            // Sun glint running down the water.
-            context.strokeStyle = 'rgba(255, 255, 255, 0.13)';
+            // Sun glint running down the water, shimmering as it slides.
+            const glint = 0.10 + 0.07 * Math.sin(time * 1.6 + mid.z * 0.012);
+            context.strokeStyle = `rgba(255, 255, 255, ${glint})`;
             context.lineWidth = Math.max(2, (corners[3].y - corners[0].y) * 0.12);
             context.beginPath();
             context.moveTo(corners[0].x, corners[0].y);
             context.lineTo(corners[2].x, corners[2].y);
             context.stroke();
-            context.strokeStyle = 'rgba(255, 255, 255, 0.07)';
+            context.strokeStyle = `rgba(255, 255, 255, ${glint * 0.55})`;
             context.beginPath();
             context.moveTo(corners[3].x, corners[3].y);
             context.lineTo(corners[1].x, corners[1].y);
+            context.stroke();
+          } else if (inLake) {
+            // Lake shimmer: a bright band sliding across the water with time,
+            // and no crop furrows — water is not a field.
+            const shimmer = 0.07 + 0.05 * Math.sin(time * 2 + mid.x * 0.05 + mid.z * 0.02);
+            context.strokeStyle = `rgba(255, 255, 255, ${shimmer})`;
+            context.lineWidth = Math.max(2, (corners[3].y - corners[0].y) * 0.08);
+            const t = 0.5 + 0.3 * Math.sin(time * 0.7 + mid.z * 0.01);
+            context.beginPath();
+            context.moveTo(corners[0].x + (corners[1].x - corners[0].x) * t, corners[0].y + (corners[1].y - corners[0].y) * t);
+            context.lineTo(corners[3].x + (corners[2].x - corners[3].x) * t, corners[3].y + (corners[2].y - corners[3].y) * t);
             context.stroke();
           } else {
             // Crop furrows across the field, clipped to the quad. The row
@@ -471,11 +564,8 @@ export function createRenderer(canvas) {
           const hgt = 20 * size * p.s;
           if (hgt < 2 || hgt > 260) continue;
           const wd = hgt * 0.62;
-          // Soft shadow on the ground under the tree.
-          context.fillStyle = 'rgba(10, 20, 10, 0.28)';
-          context.beginPath();
-          context.ellipse(p.x, p.y, wd * 0.7, Math.max(1.5, wd * 0.16), 0, 0, Math.PI * 2);
-          context.fill();
+          // Ground shadow cast east by the low sun, elongated toward the tip.
+          castShadow(proj, w.x, g, w.z, 20 * size, wd);
           // Trunk, then three stacked canopy tiers: dark base, mid green, lit tip.
           context.fillStyle = '#4a3626';
           context.fillRect(p.x - wd * 0.07, p.y - hgt * 0.28, wd * 0.14, hgt * 0.28);
@@ -506,11 +596,8 @@ export function createRenderer(canvas) {
           const w = house.w * p.s;
           const ht = house.h * p.s;
           if (w < 5 || ht < 4) continue;
-          // Ground shadow under the house.
-          context.fillStyle = 'rgba(10, 20, 10, 0.25)';
-          context.beginPath();
-          context.ellipse(p.x, p.y, w * 0.62, Math.max(1.5, w * 0.1), 0, 0, Math.PI * 2);
-          context.fill();
+          // Ground shadow cast east by the low sun, elongated toward the tip.
+          castShadow(proj, house.x, g, house.z, house.h, w);
           const wallH = ht * 0.55;
           // Walls, sunlit left half and shaded right half.
           context.fillStyle = house.wall;
@@ -569,22 +656,19 @@ export function createRenderer(canvas) {
           const g = groundHeight(lm.x, lm.z);
           const p = proj.point(lm.x, g, lm.z);
           if (!p) continue;
-          if (lm.kind === 'windmill') drawWindmill(p, p.s, time, lm.phase);
-          else if (lm.kind === 'watchtower') drawWatchtower(p, p.s);
-          else if (lm.kind === 'lighthouse') drawLighthouse(p, p.s, time);
+          if (lm.kind === 'windmill') drawWindmill(p, p.s, time, lm.phase, proj, lm, g);
+          else if (lm.kind === 'watchtower') drawWatchtower(p, p.s, proj, lm, g);
+          else if (lm.kind === 'lighthouse') drawLighthouse(p, p.s, time, proj, lm, g);
         }
       }
     }
   }
 
-  function drawWindmill(p, s, time, phase) {
+  function drawWindmill(p, s, time, phase, proj, lm, g) {
     const w = 16 * s;
     const h = 34 * s;
     if (w < 4 || h < 5) return;
-    context.fillStyle = 'rgba(10, 20, 10, 0.25)';
-    context.beginPath();
-    context.ellipse(p.x, p.y, w * 0.7, Math.max(1.5, w * 0.12), 0, 0, Math.PI * 2);
-    context.fill();
+    castShadow(proj, lm.x, g, lm.z, 34, w);
     // Tapered stone tower, cream with a brown cap.
     context.fillStyle = '#e8dcc0';
     context.beginPath();
@@ -639,14 +723,11 @@ export function createRenderer(canvas) {
     context.fill();
   }
 
-  function drawWatchtower(p, s) {
+  function drawWatchtower(p, s, proj, lm, g) {
     const w = 14 * s;
     const h = 26 * s;
     if (w < 4 || h < 5) return;
-    context.fillStyle = 'rgba(10, 20, 10, 0.25)';
-    context.beginPath();
-    context.ellipse(p.x, p.y, w * 0.7, Math.max(1.5, w * 0.12), 0, 0, Math.PI * 2);
-    context.fill();
+    castShadow(proj, lm.x, g, lm.z, 26, w);
     // Four legs with cross braces.
     context.strokeStyle = PALETTE.towerWood;
     context.lineWidth = Math.max(1.5, 2 * s);
@@ -674,14 +755,11 @@ export function createRenderer(canvas) {
     context.fillRect(p.x - w * 0.1, p.y - h * 0.94, w * 0.2, h * 0.14);
   }
 
-  function drawLighthouse(p, s, time) {
+  function drawLighthouse(p, s, time, proj, lm, g) {
     const w = 12 * s;
     const h = 30 * s;
     if (w < 4 || h < 5) return;
-    context.fillStyle = 'rgba(10, 20, 10, 0.25)';
-    context.beginPath();
-    context.ellipse(p.x, p.y, w * 0.8, Math.max(1.5, w * 0.14), 0, 0, Math.PI * 2);
-    context.fill();
+    castShadow(proj, lm.x, g, lm.z, 30, w);
     // White tower with two red bands, black gallery on top.
     context.fillStyle = PALETTE.lighthouseWhite;
     context.beginPath();
@@ -767,14 +845,76 @@ export function createRenderer(canvas) {
     }
   }
 
-  function drawClouds(state, proj) {
+  function drawCloudShadows(state, proj, time) {
+    // Big soft shadows drifting across the ground under the clouds — the thing
+    // that makes clouds feel like they are in the sky instead of painted on it.
+    for (let ci = 0; ci < state.terrain.clouds.length; ci += 1) {
+      const cloud = state.terrain.clouds[ci];
+      const drift = 40 * Math.sin(time * 0.02 + ci * 1.7) * (1.25 - (cloud.y - 260) / 220);
+      const cx = cloud.x + drift;
+      const g = state.groundHeight(cx, cloud.z);
+      const heightAbove = cloud.y - g;
+      if (heightAbove < 60) continue;
+      const sx = cx + heightAbove * SHADOW_K * SHADOW_DIR.x;
+      const sz = cloud.z + heightAbove * SHADOW_K * SHADOW_DIR.z;
+      const sg = state.groundHeight(sx, sz);
+      const p = proj.point(sx, sg + 0.3, sz);
+      if (!p || p.f > VIEW_DISTANCE) continue;
+      const r = Math.min(cloud.size * p.s * 0.85, 300);
+      if (r < 10) continue;
+      softDisc(p.x, p.y, r, 'rgba(20, 30, 50, 0.10)', 'rgba(20, 30, 50, 0)');
+    }
+  }
+
+  function drawPlaneShadow(state, proj) {
+    // The plane's real shadow on the ground: a dark silhouette (wings + body)
+    // at the sun-offset ground point, shrinking and fading as she climbs. This
+    // anchors the plane to the world — the old blob painted under the plane in
+    // screen space floated in mid-air and read as a smudge. The 0.66 factor
+    // matches the drawn plane's stylised scale (344 px wingspan on screen).
+    const plane = state.plane;
+    const ground = state.groundHeight(plane.x, plane.z);
+    const heightAbove = plane.alt - ground;
+    if (heightAbove > 420) return;
+    const ox = heightAbove * SHADOW_K * SHADOW_DIR.x;
+    const oz = heightAbove * SHADOW_K * SHADOW_DIR.z;
+    const c = proj.point(plane.x + ox, ground + 0.3, plane.z + oz);
+    if (!c) return;
+    const nose = proj.point(
+      plane.x + ox + Math.sin(plane.heading) * 14,
+      ground + 0.3,
+      plane.z + oz + Math.cos(plane.heading) * 14,
+    );
+    const ang = nose ? Math.atan2(nose.y - c.y, nose.x - c.x) : 0;
+    const alpha = clamp(0.30 - heightAbove / 1400, 0.05, 0.30);
+    const span = Math.max(6, 11 * c.s * 0.66);
+    // Soft blurred base, then a sharper silhouette on top.
+    softDisc(c.x, c.y, span * 0.55, `rgba(16, 20, 24, ${alpha * 0.45})`, 'rgba(16, 20, 24, 0)');
+    context.save();
+    context.translate(c.x, c.y);
+    context.rotate(ang);
+    context.fillStyle = `rgba(16, 20, 24, ${alpha})`;
+    // Wings across, fuselage along the heading.
+    context.beginPath();
+    context.ellipse(0, 0, Math.max(1.5, span * 0.09), span / 2, 0, 0, Math.PI * 2);
+    context.fill();
+    context.beginPath();
+    context.ellipse(0, 0, span * 0.32, Math.max(1.5, span * 0.16), 0, 0, Math.PI * 2);
+    context.fill();
+    context.restore();
+  }
+
+  function drawClouds(state, proj, time) {
     // Billowing cumulus: each cloud is a cluster of overlapping puffs of varied
     // sizes, laid out from a per-cloud hash so the silhouette is lumpy and
     // never a perfect circle or a flat ellipse. A shaded, flattened underside
     // sits under bright domes; every puff is squashed vertically.
     for (let ci = 0; ci < state.terrain.clouds.length; ci += 1) {
       const cloud = state.terrain.clouds[ci];
-      const p = proj.point(cloud.x, cloud.y, cloud.z);
+      // Slow wind drift, slower for the higher (farther) clouds — a second
+      // layer of parallax so the sky moves instead of hanging still.
+      const drift = 40 * Math.sin(time * 0.02 + ci * 1.7) * (1.25 - (cloud.y - 260) / 220);
+      const p = proj.point(cloud.x + drift, cloud.y, cloud.z);
       if (!p || p.f > VIEW_DISTANCE) continue;
       // Cap the drawn size: a cloud right next to the camera must not smear
       // into a solid band across the whole sky.
@@ -853,6 +993,9 @@ export function createRenderer(canvas) {
         roadQuad(cx - 7, z, cx + 7, z + 34, PALETTE.road, 0.12);
         roadQuad(cx - 7, z, cx - 5, z + 34, PALETTE.roadEdge, 0.14);
         roadQuad(cx + 5, z, cx + 7, z + 34, PALETTE.roadEdge, 0.14);
+        // Wheel ruts: two darker tracks where the tyres run.
+        roadQuad(cx - 4.5, z, cx - 2.5, z + 34, 'rgba(60, 44, 28, 0.35)', 0.16);
+        roadQuad(cx + 2.5, z, cx + 4.5, z + 34, 'rgba(60, 44, 28, 0.35)', 0.16);
       }
     }
   }
@@ -884,13 +1027,34 @@ export function createRenderer(canvas) {
       }
       // Threshold bars at the strip's start.
       markingQuad(-14, stripZ + 2, 14, stripZ + 9, PALETTE.runwayMark);
+      // Touchdown zone bars, 150 m and 300 m past the threshold.
+      for (const tz of [150, 300]) {
+        markingQuad(-12, stripZ + tz, -4, stripZ + tz + 12, PALETTE.runwayMark);
+        markingQuad(4, stripZ + tz, 12, stripZ + tz + 12, PALETTE.runwayMark);
+      }
+      // Edge lights: small amber dots along both edges. The radius is capped:
+      // near the camera the projected scale explodes, and uncapped lights
+      // painted giant orange blobs all over the strip.
+      for (let z = stripZ + 34; z < stripZ + RUNWAY.length; z += 68) {
+        for (const ex of [-16.5, 16.5]) {
+          const g = state.groundHeight(ex, z);
+          const p = proj.point(ex, g + 0.4, z);
+          if (!p || p.f > 1400) continue;
+          const r = clamp(2.2 * p.s, 1, 5);
+          if (p.f < 500) softDisc(p.x, p.y, r * 2.5, 'rgba(255, 176, 46, 0.25)', 'rgba(255, 176, 46, 0)');
+          context.fillStyle = '#ffb02e';
+          context.beginPath();
+          context.arc(p.x, p.y, r, 0, Math.PI * 2);
+          context.fill();
+        }
+      }
       // Edge lines.
       markingQuad(-15, zStart, -13.5, zEnd, 'rgba(242, 242, 232, 0.7)');
       markingQuad(13.5, zStart, 15, zEnd, 'rgba(242, 242, 232, 0.7)');
     }
   }
 
-  function drawRunwayProps(state, proj) {
+  function drawRunwayProps(state, proj, time) {
     // Windsock and a hangar beside the arrival strip, so the runway reads as a place.
     const spots = [
       { x: 34, z: state.runwayZ + 60, kind: 'sock' },
@@ -909,11 +1073,37 @@ export function createRenderer(canvas) {
         context.moveTo(p.x, p.y);
         context.lineTo(p.x, p.y - hgt);
         context.stroke();
+        // The sock swings with the gusts and droops a little — orange and
+        // white stripes, tapering toward the tip.
+        const swing = Math.sin(time * 0.9 + spot.z * 0.013) * 0.3;
+        const len = 8 * p.s;
+        const dx = Math.cos(swing);
+        const dy = Math.sin(swing) * 0.5 + 0.12;
+        const bx = p.x;
+        const by = p.y - hgt;
+        const mx = bx + dx * len * 0.5;
+        const my = by + dy * len * 0.5;
+        const tx = bx + dx * len;
+        const ty = by + dy * len;
+        const pxn = -dy;
+        const pyn = dx;
+        const w0 = 2.4 * p.s;
+        const w1 = 1.4 * p.s;
+        const w2 = 0.7 * p.s;
         context.fillStyle = PALETTE.planeBody;
         context.beginPath();
-        context.moveTo(p.x, p.y - hgt);
-        context.lineTo(p.x + 7 * p.s, p.y - hgt * 0.82);
-        context.lineTo(p.x, p.y - hgt * 0.66);
+        context.moveTo(bx + pxn * w0, by + pyn * w0);
+        context.lineTo(mx + pxn * w1, my + pyn * w1);
+        context.lineTo(mx - pxn * w1, my - pyn * w1);
+        context.lineTo(bx - pxn * w0, by - pyn * w0);
+        context.closePath();
+        context.fill();
+        context.fillStyle = '#f2f2e8';
+        context.beginPath();
+        context.moveTo(mx + pxn * w1, my + pyn * w1);
+        context.lineTo(tx + pxn * w2, ty + pyn * w2);
+        context.lineTo(tx - pxn * w2, ty - pyn * w2);
+        context.lineTo(mx - pxn * w1, my - pyn * w1);
         context.closePath();
         context.fill();
       } else {
@@ -1038,24 +1228,11 @@ export function createRenderer(canvas) {
     context.save();
     context.translate(px, py);
     context.rotate(roll);
-    // Soft shadow on the ground far below, when low — a fading disc, not a hard blob.
+    // The ground shadow is drawn in world space now (drawPlaneShadow): a real
+    // projected silhouette, not the old screen-space blob that floated in
+    // mid-air. ground/heightAbove are still used for the landing light below.
     const ground = state.groundHeight(plane.x, plane.z);
     const heightAbove = plane.alt - ground;
-    if (heightAbove < 120 && !plane.onGround) {
-      const shY = 236 - heightAbove * 0.4;
-      const shA = clamp(0.35 - heightAbove / 400, 0.06, 0.35);
-      context.save();
-      context.translate(0, shY);
-      context.scale(1, 0.13);
-      const shGrad = context.createRadialGradient(0, 0, 6, 0, 0, 90);
-      shGrad.addColorStop(0, `rgba(16, 20, 24, ${shA})`);
-      shGrad.addColorStop(1, 'rgba(16, 20, 24, 0)');
-      context.fillStyle = shGrad;
-      context.beginPath();
-      context.arc(0, 0, 90, 0, Math.PI * 2);
-      context.fill();
-      context.restore();
-    }
     // Wings: shaded spans, sunlit at the tips, with a darker leading edge.
     const wingGradL = context.createLinearGradient(-34, 0, -172, 0);
     wingGradL.addColorStop(0, '#d94a28');
@@ -1086,6 +1263,15 @@ export function createRenderer(canvas) {
     context.lineTo(-168, -30);
     context.moveTo(34, -6);
     context.lineTo(168, -30);
+    context.stroke();
+    // Aileron hinge lines across both wings.
+    context.strokeStyle = 'rgba(90, 20, 8, 0.35)';
+    context.lineWidth = 2;
+    context.beginPath();
+    context.moveTo(-58, 5);
+    context.lineTo(-148, -10);
+    context.moveTo(58, 5);
+    context.lineTo(148, -10);
     context.stroke();
     context.fillStyle = PALETTE.planeCream;
     context.beginPath();
@@ -1137,14 +1323,23 @@ export function createRenderer(canvas) {
     fusGrad.addColorStop(0, '#fbf3df');
     fusGrad.addColorStop(0.55, PALETTE.planeCream);
     fusGrad.addColorStop(1, '#e3cd9f');
+    const fuselage = new Path2D();
+    fuselage.moveTo(-30, -52);
+    fuselage.quadraticCurveTo(0, -66, 30, -52);
+    fuselage.lineTo(38, 62);
+    fuselage.quadraticCurveTo(0, 78, -38, 62);
+    fuselage.closePath();
     context.fillStyle = fusGrad;
-    context.beginPath();
-    context.moveTo(-30, -52);
-    context.quadraticCurveTo(0, -66, 30, -52);
-    context.lineTo(38, 62);
-    context.quadraticCurveTo(0, 78, -38, 62);
-    context.closePath();
-    context.fill();
+    context.fill(fuselage);
+    // Cheatline: the red stripe along the fuselage, clipped to the body so it
+    // follows the taper instead of sticking out at the edges.
+    context.save();
+    context.clip(fuselage);
+    context.fillStyle = PALETTE.planeBody;
+    context.fillRect(-40, -14, 80, 10);
+    context.fillStyle = 'rgba(255, 255, 255, 0.5)';
+    context.fillRect(-40, -16, 80, 2);
+    context.restore();
     // Panel seams across the fuselage.
     context.strokeStyle = 'rgba(90, 60, 30, 0.18)';
     context.lineWidth = 1.5;
@@ -1174,6 +1369,13 @@ export function createRenderer(canvas) {
     context.fillStyle = 'rgba(255,255,255,0.55)';
     context.fillRect(-20, -42, 5, 16);
     context.fillRect(7, -42, 5, 16);
+    // Antenna mast on the cabin roof.
+    context.strokeStyle = '#3a3f47';
+    context.lineWidth = 2;
+    context.beginPath();
+    context.moveTo(0, -62);
+    context.lineTo(0, -80);
+    context.stroke();
     // Tailplane and fin.
     context.fillStyle = PALETTE.planeBody;
     context.beginPath();
@@ -1205,6 +1407,28 @@ export function createRenderer(canvas) {
     context.lineTo(12, 18);
     context.closePath();
     context.fill();
+    // Landing gear: two legs and wheels, visible when she is on the ground or
+    // low — from the chase view they read as the wheels under the belly.
+    if (plane.onGround || heightAbove < 40) {
+      context.strokeStyle = '#3a3f47';
+      context.lineWidth = 4;
+      context.beginPath();
+      context.moveTo(-20, 58);
+      context.lineTo(-30, 92);
+      context.moveTo(20, 58);
+      context.lineTo(30, 92);
+      context.stroke();
+      for (const wx of [-30, 30]) {
+        context.fillStyle = '#1c1e24';
+        context.beginPath();
+        context.arc(wx, 96, 8, 0, Math.PI * 2);
+        context.fill();
+        context.fillStyle = '#8a8f96';
+        context.beginPath();
+        context.arc(wx, 96, 3, 0, Math.PI * 2);
+        context.fill();
+      }
+    }
     // Registration on the fin.
     plainText('SR-7', 4, 44, 11, PALETTE.planeCream, 'center');
     // Nav lights: red left, green right, white tail strobe blinking — each with a soft glow.
@@ -1561,16 +1785,25 @@ export function createRenderer(canvas) {
     drawSky(state, horizonY);
     drawRidges(state, horizonY);
     drawGround(state, proj, horizonY, time);
+    drawCloudShadows(state, proj, time);
+    drawPlaneShadow(state, proj);
     // No dirt road in the canyon: a road would climb the bare rock walls.
     if (state.mission.wallHeight === 0) drawRoad(state, proj);
     drawRunwayMarkings(state, proj);
-    drawRunwayProps(state, proj);
-    drawClouds(state, proj);
+    drawRunwayProps(state, proj, time);
+    drawClouds(state, proj, time);
     drawBalloons(state, proj, time);
     drawBirds(state, proj, time);
     drawRings(state, proj, time, screen === SCREEN_PLAY || screen === SCREEN_TITLE);
     drawSmoke(state, proj);
     context.restore();
+    // Vignette: a soft darkening at the corners, so the frame reads as a
+    // camera looking into a valley instead of a flat poster.
+    const vg = context.createRadialGradient(CX, FIELD.height * 0.5, FIELD.height * 0.42, CX, FIELD.height * 0.5, FIELD.height * 0.88);
+    vg.addColorStop(0, 'rgba(10, 16, 28, 0)');
+    vg.addColorStop(1, 'rgba(10, 16, 28, 0.16)');
+    context.fillStyle = vg;
+    context.fillRect(0, 0, FIELD.width, FIELD.height);
     drawPlane(state, time);
     drawSpeedLines(state);
     drawTouchControls(ui);
