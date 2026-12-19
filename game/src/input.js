@@ -4,7 +4,7 @@
 // The mouse steers too: hold the pointer and the plane banks and pitches toward
 // it. Pointer Events cover mouse and touch in one path, and coordinates are
 // mapped against the 1280x720 field, so they are correct at any screen density.
-import { FIELD } from './config.js?v=final3';
+import { FIELD } from './config.js?v=final4';
 
 export const ACTION_CONFIRM = 1;
 export const ACTION_PAUSE = 2;
@@ -64,8 +64,19 @@ export function createInput(target) {
       dx /= mag;
       dy /= mag;
     }
-    stickX = dx;
-    stickY = -dy;
+    // Radial dead zone: a thumb resting slightly off-centre must not keep
+    // the plane turning — without it the world never sits still on a phone,
+    // because any tiny stick offset keeps banking and the heading (and the
+    // whole world with it) keeps drifting.
+    const m = Math.hypot(dx, dy);
+    if (m < 0.14) {
+      stickX = 0;
+      stickY = 0;
+      return;
+    }
+    const scale = ((m - 0.14) / 0.86) / m;
+    stickX = dx * scale;
+    stickY = -dy * scale;
   }
 
   function updateThrottle(p) {
@@ -129,10 +140,16 @@ export function createInput(target) {
     stickY = 0;
   });
 
+  /** Per-axis dead zone for mouse steering, same reason as the stick's. */
+  function deadZone(v, dz) {
+    if (Math.abs(v) < dz) return 0;
+    return (v - Math.sign(v) * dz) / (1 - dz);
+  }
+
   function steerTo(event) {
     const p = toLocal(event);
-    steerBank = Math.max(-1, Math.min(1, (p.x - FIELD.width / 2) / (FIELD.width * 0.32)));
-    steerPitch = Math.max(-1, Math.min(1, -(p.y - FIELD.height * 0.55) / (FIELD.height * 0.3)));
+    steerBank = deadZone(Math.max(-1, Math.min(1, (p.x - FIELD.width / 2) / (FIELD.width * 0.32))), 0.10);
+    steerPitch = deadZone(Math.max(-1, Math.min(1, -(p.y - FIELD.height * 0.55) / (FIELD.height * 0.3))), 0.10);
   }
 
   target.addEventListener('pointerdown', (event) => {

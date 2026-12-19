@@ -1,10 +1,11 @@
 // Drawing only: the world's state and the current screen in, pixels out. The 1280x720
 // playfield is scaled to fit the window and centred. The world is drawn in a chase
-// view from behind the plane: the chase camera rolls only a fraction of the
-// bank, so the horizon stays mostly level while the plane banks against it,
+// view from behind the plane: the chase camera is LOCKED — it never rolls with
+// the bank and its yaw eases toward the plane's heading — so the horizon stays
+// dead level and the world sits still while the plane does all the banking,
 // and the ground is projected quad by quad from the terrain's own height
 // function. The HUD and panels are drawn unrotated on top.
-import { FIELD, FOCAL, FONT, PALETTE, RING, RUNWAY, VIEW_DISTANCE } from './config.js?v=final3';
+import { FIELD, FOCAL, FONT, PALETTE, RING, RUNWAY, VIEW_DISTANCE } from './config.js?v=final4';
 
 export const SCREEN_TITLE = 'title';
 export const SCREEN_PLAY = 'play';
@@ -104,26 +105,51 @@ export function createRenderer(canvas) {
   const altLabel = cachedLabel('');
   const scoreLabel = cachedLabel('');
 
-  // Steady chase camera: the camera rolls only ~25% of the plane's bank, and
-  // it eases toward that target instead of snapping with the stick — the
-  // horizon stays mostly level while the plane visibly banks. The first cut
-  // at 0.40 still swung the horizon ~25 deg on a hard bank (checked on the
-  // banked screenshot), which still read as a bug; 0.25 settles it at ~15 deg.
+  // Locked chase camera: the world never rolls with the plane — the horizon
+  // stays dead level and the plane does all the banking (her sprite rolls
+  // 1.0x). The earlier 0.25x cut still leaned the horizon ~15 deg on a hard
+  // bank, and febri reads any horizon lean as a bug ("dunia nya gabisa
+  // diem"). The camera yaw is smoothed too: camHeading eases toward the
+  // plane's heading instead of snapping with it, so the world drifts gently
+  // when he steers and settles after he lets go of the stick, instead of
+  // jerking with every stick wiggle. The horizon line eases toward its
+  // target as well, so pitch and low-altitude lift move it smoothly instead
+  // of bobbing it. One shared eased horizon value for the world, the plane
+  // and the HUD marker, set once per frame by draw() so every caller in the
+  // same frame agrees.
   let camBank = 0;
   let lastCamTime = 0;
+  let camHeading = null;
+  let easedHorizonY = null;
 
-  /** Horizon line for a frame. Low over the ground (takeoff / landing) the
-   *  chase view fills with the near-ground wall, so the horizon lifts a
-   *  little and the strip and the sky stay in frame instead of a slab of
-   *  dirt. One shared value for the world, the plane and the HUD marker, so
-   *  they can never drift apart. */
-  function horizonYFor(state) {
+  function angleDiff(a, b) {
+    let d = a - b;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    return d;
+  }
+
+  function headingDegOf(h) {
+    return ((h / DEG) % 360 + 360) % 360;
+  }
+
+  /** Raw horizon-line target for a frame. Low over the ground (takeoff /
+   *  landing) the chase view fills with the near-ground wall, so the horizon
+   *  lifts a little and the strip and the sky stay in frame instead of a
+   *  slab of dirt. */
+  function horizonYTarget(state) {
     const plane = state.plane;
     const base = FIELD.height * 0.44 - plane.pitch * 5.5;
     const ground = state.groundHeight(plane.x, plane.z);
     const heightAbove = Math.max(0, plane.alt - ground);
     const lift = clamp((50 - heightAbove) / 50, 0, 1) * FIELD.height * 0.08;
     return base + lift;
+  }
+
+  /** Horizon line for a frame: the eased value draw() set for this frame, or
+   *  the raw target before the first frame is drawn. */
+  function horizonYFor(state) {
+    return easedHorizonY === null ? horizonYTarget(state) : easedHorizonY;
   }
 
   function resize() {
@@ -142,6 +168,8 @@ export function createRenderer(canvas) {
     view.scale = Math.min(width / FIELD.width, height / FIELD.height);
     view.x = (width - FIELD.width * view.scale) / 2;
     view.y = (height - FIELD.height * view.scale) / 2;
+    lastResizeW = cssW;
+    lastResizeH = cssH;
   }
 
   function text(value, x, y, size, color, align, baseline) {
@@ -233,7 +261,9 @@ export function createRenderer(canvas) {
     const camX = plane.x;
     const camAlt = plane.alt + 7;
     const camZ = plane.z - 16;
-    const h = plane.heading;
+    // The world turns with the smoothed camera heading, not the plane's raw
+    // heading — so steering drifts the world gently instead of jerking it.
+    const h = camHeading === null ? plane.heading : camHeading;
     const sinH = Math.sin(h);
     const cosH = Math.cos(h);
     return {
@@ -282,8 +312,8 @@ export function createRenderer(canvas) {
     hazeBand.addColorStop(1, 'rgba(255, 217, 160, 0)');
     context.fillStyle = hazeBand;
     context.fillRect(-600, horizonY - 70, FIELD.width + 1200, 116);
-    // The sun sits low in the west; its screen spot drifts with the heading.
-    const headingDeg = ((state.plane.heading / DEG) % 360 + 360) % 360;
+    // The sun sits low in the west; its screen spot drifts with the camera heading.
+    const headingDeg = headingDegOf(camHeading === null ? state.plane.heading : camHeading);
     // High thin cirrus, drifting slowly with the heading — a second sky layer
     // so the sky has parallax instead of one flat gradient.
     for (let i = 0; i < 3; i += 1) {
@@ -328,7 +358,7 @@ export function createRenderer(canvas) {
   }
 
   function drawRidges(state, horizonY) {
-    const headingDeg = ((state.plane.heading / DEG) % 360 + 360) % 360;
+    const headingDeg = headingDegOf(camHeading === null ? state.plane.heading : camHeading);
     for (let layer = 0; layer < 2; layer += 1) {
       const far = layer === 0;
       const color = far ? PALETTE.mountainFar : PALETTE.mountainNear;
@@ -1249,10 +1279,10 @@ export function createRenderer(canvas) {
     // near the top of the screen.
     const horizonY = horizonYFor(state);
     const py = horizonY + 135;
-    // The plane does the banking now that the camera stays mostly level: 0.75x
-    // bank here + 0.25x camera roll keeps the plane-vs-horizon bank at ~1.0x,
-    // the same as before — only the horizon stopped swinging.
-    const roll = plane.bank * DEG * 0.75;
+    // The plane does ALL the banking now that the camera is locked level:
+    // 1.0x bank here, 0x camera roll — the bank reads exactly as before,
+    // only the horizon stopped swinging.
+    const roll = plane.bank * DEG;
     context.save();
     context.translate(px, py);
     context.rotate(roll);
@@ -1799,7 +1829,15 @@ export function createRenderer(canvas) {
   function draw(state, screen, best, ui) {
     const time = ui.time;
     const plane = state.plane;
-    const horizonY = horizonYFor(state);
+    const dt = clamp(time - lastCamTime, 0, 0.1);
+    lastCamTime = time;
+    // Ease the horizon line toward its target once per frame; every caller
+    // below (world, plane, HUD marker) reads this same eased value through
+    // horizonYFor(), so the horizon can never bob between them.
+    const horizonTarget = horizonYTarget(state);
+    if (easedHorizonY === null) easedHorizonY = horizonTarget;
+    else easedHorizonY += (horizonTarget - easedHorizonY) * Math.min(1, dt * 4);
+    const horizonY = easedHorizonY;
     // Backdrop: only visible where the rotated world leaves a corner bare
     // (steep bank on a tall phone field, or ground quads dropped right by
     // the camera) — a sky-above / valley-green-below gradient split at the
@@ -1817,12 +1855,13 @@ export function createRenderer(canvas) {
     context.fillStyle = bg;
     context.fillRect(0, 0, canvas.width, canvas.height);
     context.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
-    // The world rolls with the bank; the HUD stays level. The camera rolls
-    // only ~25% of the bank and eases toward it, so a hard bank no longer
-    // swings the whole horizon — the plane does the banking instead.
-    const dt = clamp(time - lastCamTime, 0, 0.1);
-    lastCamTime = time;
-    camBank += (plane.bank * 0.25 - camBank) * Math.min(1, dt * 5);
+    // The world does not roll with the bank and the HUD stays level. The
+    // camera roll is 0 (the horizon is dead level) and the camera yaw eases
+    // toward the plane's heading, so the world drifts gently when he steers
+    // and settles when he lets go — the plane does the banking instead.
+    camBank += (0 - camBank) * Math.min(1, dt * 5);
+    if (camHeading === null) camHeading = plane.heading;
+    camHeading += angleDiff(plane.heading, camHeading) * Math.min(1, dt * 2.5);
     context.save();
     context.translate(CX, horizonY);
     context.rotate(-camBank * DEG);
@@ -1885,7 +1924,18 @@ export function createRenderer(canvas) {
     }
   }
 
+  // Phones hide/show the browser chrome while you play, which fires resize
+  // with a small height-only change — re-laying out then jumps the whole
+  // world mid-flight. Ignore those; a real rotation changes the width.
+  let lastResizeW = 0;
+  let lastResizeH = 0;
+  function guardedResize() {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    if (lastResizeW !== 0 && w === lastResizeW && Math.abs(h - lastResizeH) < lastResizeH * 0.15) return;
+    resize();
+  }
   resize();
-  window.addEventListener('resize', resize);
+  window.addEventListener('resize', guardedResize);
   return { draw };
 }

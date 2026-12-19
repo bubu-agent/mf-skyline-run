@@ -1,7 +1,7 @@
 // Procedural terrain: rolling hills, a winding river, patchwork fields, pine forest and
 // mountain ridges — all from a seeded hash, so the same mission seed always builds the
 // same valley. No images, no assets: every colour and silhouette is computed here.
-import { PALETTE } from './config.js?v=final3';
+import { PALETTE } from './config.js?v=final4';
 
 /** Deterministic 2D value noise in [0, 1): smooth hills from a seeded integer hash. */
 function hash2(ix, iz, seed) {
