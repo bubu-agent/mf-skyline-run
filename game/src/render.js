@@ -5,7 +5,7 @@
 // dead level and the world sits still while the plane does all the banking,
 // and the ground is projected quad by quad from the terrain's own height
 // function. The HUD and panels are drawn unrotated on top.
-import { FIELD, FOCAL, FONT, PALETTE, RING, RUNWAY, VIEW_DISTANCE } from './config.js?v=final4';
+import { FIELD, FOCAL, FONT, PALETTE, RING, RUNWAY, VIEW_DISTANCE } from './config.js?v=final5';
 
 export const SCREEN_TITLE = 'title';
 export const SCREEN_PLAY = 'play';

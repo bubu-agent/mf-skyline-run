@@ -4,7 +4,7 @@
 // The mouse steers too: hold the pointer and the plane banks and pitches toward
 // it. Pointer Events cover mouse and touch in one path, and coordinates are
 // mapped against the 1280x720 field, so they are correct at any screen density.
-import { FIELD } from './config.js?v=final4';
+import { FIELD } from './config.js?v=final5';
 
 export const ACTION_CONFIRM = 1;
 export const ACTION_PAUSE = 2;
@@ -223,14 +223,30 @@ export function createInput(target) {
   return {
     /** Steering for this frame: bank and pitch in -1..1, throttle held keys. */
     steering() {
-      if (stickPointerId !== null) return { bank: stickX, pitch: stickY, throttleUp, throttleDown };
-      if (steering) return { bank: steerBank, pitch: steerPitch, throttleUp, throttleDown };
-      return {
-        bank: (bankRight ? 1 : 0) - (bankLeft ? 1 : 0),
-        pitch: (pitchUp ? 1 : 0) - (pitchDown ? 1 : 0),
-        throttleUp,
-        throttleDown,
-      };
+      let out;
+      if (stickPointerId !== null) out = { bank: stickX, pitch: stickY, throttleUp, throttleDown };
+      else if (steering) out = { bank: steerBank, pitch: steerPitch, throttleUp, throttleDown };
+      else {
+        out = {
+          bank: (bankRight ? 1 : 0) - (bankLeft ? 1 : 0),
+          pitch: (pitchUp ? 1 : 0) - (pitchDown ? 1 : 0),
+          throttleUp,
+          throttleDown,
+        };
+      }
+      // Turn coordination: a banked wing sinks, and a player holding the
+      // stick sideways never thinks to pull up — so on every sustained turn
+      // the plane sank into the valley wall, the wall filled the frame, the
+      // sky vanished and the world read as destroyed ("dunia hancur"), then
+      // the plane hit the slope. Feed in nose-up with the bank to hold
+      // altitude through the turn: ~3.5 deg at full bank cancels the bank
+      // sink at any speed (sink and climb both scale with speed), so a held
+      // turn stays in the valley instead of flying into the wall. A
+      // deliberate pitch-down still wins — full down + full bank still
+      // descends steeply — and the autopilot bypasses this entirely (it
+      // calls world.pilot() directly), so the headless tests are unaffected.
+      out.pitch = Math.max(-1, Math.min(1, out.pitch + Math.abs(out.bank) * 0.17));
+      return out;
     },
     /** The one-shot presses since the last call, as ACTION_* flags. */
     takeActions() {
