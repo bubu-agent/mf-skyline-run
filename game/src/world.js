@@ -2,8 +2,8 @@
 // model, the rings, the runways, fuel, score and missions. step() advances one fixed step
 // and returns what happened as bit flags, so the caller can react without the world
 // knowing about screens or sound. Nothing here allocates after createWorld returns.
-import { MISSIONS, PLANE, RING, RUNWAY, SCORE, STEP } from './config.js?v=final5';
-import { createTerrain, riverDistance } from './terrain.js?v=final5';
+import { MISSIONS, PLANE, RING, RUNWAY, SCORE, STEP } from './config.js?v=final6';
+import { createTerrain, riverDistance } from './terrain.js?v=final6';
 
 export const EVENT_RING = 1;
 export const EVENT_CRASH = 2;

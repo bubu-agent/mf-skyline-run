@@ -1,8 +1,8 @@
 // The screenshot scenes behind ?shot=start|play|win|loss. Each one plays the real rules
 // forward from a fresh world, steered by the game's own autopilot, so the frame is what
 // a real flight looks like and the same seed always gives the same frame.
-import { STEP } from './config.js?v=final5';
-import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js?v=final5';
+import { STEP } from './config.js?v=final6';
+import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js?v=final6';
 
 const PLAY_LIMIT_SECONDS = 240;
 const WIN_LIMIT_SECONDS = 600;

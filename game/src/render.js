@@ -5,7 +5,7 @@
 // dead level and the world sits still while the plane does all the banking,
 // and the ground is projected quad by quad from the terrain's own height
 // function. The HUD and panels are drawn unrotated on top.
-import { FIELD, FOCAL, FONT, PALETTE, RING, RUNWAY, VIEW_DISTANCE } from './config.js?v=final5';
+import { FIELD, FOCAL, FONT, PALETTE, RING, RUNWAY, VIEW_DISTANCE } from './config.js?v=final6';
 
 export const SCREEN_TITLE = 'title';
 export const SCREEN_PLAY = 'play';
@@ -277,6 +277,26 @@ export function createRenderer(canvas) {
         const r = dx * cosH - dz * sinH;
         const s = FOCAL / f;
         return { x: CX + r * s, y: horizonY + (camAlt - wy) * s, s, f };
+      },
+      /** Like point(), but a corner behind the near plane is clamped to f = 8
+          instead of vanishing — a road/runway quad straddling the camera keeps
+          its visible part instead of dropping the whole 34 m segment. The
+          corner is flagged `behind`, so callers can still drop a quad that is
+          entirely behind the camera (its clamped polygon would otherwise
+          smear across the screen). Screen coords are clamped to a wide margin
+          so a far-behind corner never feeds giant coordinates to the canvas. */
+      pointNear(wx, wy, wz) {
+        const dx = wx - camX;
+        const dz = wz - camZ;
+        const f0 = dx * sinH + dz * cosH;
+        const r = dx * cosH - dz * sinH;
+        const f = f0 < 8 ? 8 : f0;
+        const s = FOCAL / f;
+        return {
+          x: clamp(CX + r * s, -12000, FIELD.width + 12000),
+          y: clamp(horizonY + (camAlt - wy) * s, -12000, FIELD.height + 12000),
+          s, f, behind: f0 < 8,
+        };
       },
       /** Relative (right r, forward f) -> world (x, z). */
       world(r, f) {
@@ -607,11 +627,13 @@ export function createRenderer(canvas) {
       if (f0 < TREE_RANGE) {
         const step = 64;
         for (let wx = Math.floor((proj.camX - 500) / step) * step; wx < proj.camX + 500; wx += step) {
-          const cx = Math.floor(wx / step);
-          const cz = Math.floor((proj.camZ + f0) / step);
-          const size = state.terrain.treeAt(cx, cz);
-          if (!size) continue;
+          // The drawn position first, then the tree lookup at that cell — the
+          // old code sampled the hash cell at (wx, camZ + f0), which is only
+          // the drawn cell while heading north; on a turn the trees jumped to
+          // the wrong cells and popped in and out.
           const w = proj.world(wx - proj.camX, f0);
+          const size = state.terrain.treeAt(Math.floor(w.x / step), Math.floor(w.z / step));
+          if (!size) continue;
           const g = groundHeight(w.x, w.z);
           if (stripColor(w.x, w.z, state)) continue;
           const p = proj.point(w.x, g, w.z);
@@ -642,9 +664,13 @@ export function createRenderer(canvas) {
       }
       // Houses in this slice: walls, pitched roof, chimney, door and windows —
       // drawn as billboards big enough to read as houses, not coloured dots.
+      // Slice membership is by forward distance from the camera, not world-z
+      // (the old world-z test put houses in the wrong slice — or no slice —
+      // whenever the plane turned away from north, so they vanished mid-turn).
       if (f0 < 1600) {
         for (const house of state.terrain.houses) {
-          if (house.z < proj.camZ + f0 || house.z >= proj.camZ + f1) continue;
+          const hf = (house.x - proj.camX) * proj.sinH + (house.z - proj.camZ) * proj.cosH;
+          if (hf < f0 || hf >= f1) continue;
           const g = groundHeight(house.x, house.z);
           const p = proj.point(house.x, g, house.z);
           if (!p) continue;
@@ -705,9 +731,11 @@ export function createRenderer(canvas) {
       }
       // Landmarks in this slice: windmill, watchtower, lighthouse — billboards
       // big enough to read as places, drawn in depth order with the houses.
+      // Same forward-distance slice test as the houses (see above).
       if (f0 < 2000) {
         for (const lm of state.terrain.landmarks) {
-          if (lm.z < proj.camZ + f0 || lm.z >= proj.camZ + f1) continue;
+          const lf = (lm.x - proj.camX) * proj.sinH + (lm.z - proj.camZ) * proj.cosH;
+          if (lf < f0 || lf >= f1) continue;
           const g = groundHeight(lm.x, lm.z);
           const p = proj.point(lm.x, g, lm.z);
           if (!p) continue;
@@ -1021,12 +1049,16 @@ export function createRenderer(canvas) {
     // a wooden bridge where it crosses the river.
     function roadQuad(x0, z0, x1, z1, color, lift) {
       const corners = [];
+      let anyFront = false;
       for (const [x, z] of [[x0, z0], [x1, z0], [x1, z1], [x0, z1]]) {
         const g = state.groundHeight(x, z);
-        const p = proj.point(x, g + (lift ?? 0.12), z);
-        if (!p) return;
+        const p = proj.pointNear(x, g + (lift ?? 0.12), z);
+        if (!p.behind) anyFront = true;
         corners.push(p);
       }
+      // A segment entirely behind the near plane is invisible — skip it.
+      // One straddling the plane keeps its visible part (clamped corners).
+      if (!anyFront) return;
       context.fillStyle = color;
       context.beginPath();
       context.moveTo(corners[0].x, corners[0].y);
@@ -1034,7 +1066,12 @@ export function createRenderer(canvas) {
       context.closePath();
       context.fill();
     }
-    const zStart = Math.max(0, proj.camZ + 8);
+    // The road runs the whole valley, so iterate the full frustum extent in
+    // world-z — north-only (camZ + 8 .. camZ + 1800) drew the road only while
+    // heading north; heading east it halved, heading south it vanished, and
+    // during the turn the cut line swept across the visible road so the road
+    // shattered. Segments behind the camera are culled by pointNear.
+    const zStart = Math.max(0, proj.camZ - 1800);
     const zEnd = Math.min(proj.camZ + 1800, 6000);
     for (let z = Math.floor(zStart / 34) * 34; z < zEnd; z += 34) {
       const cx = state.terrain.roadX(z + 17);
@@ -1060,12 +1097,16 @@ export function createRenderer(canvas) {
     // quads on the strip so the runway reads at any distance.
     function markingQuad(x0, z0, x1, z1, color) {
       const corners = [];
+      let anyFront = false;
       for (const [x, z] of [[x0, z0], [x1, z0], [x1, z1], [x0, z1]]) {
         const g = state.groundHeight(x, z);
-        const p = proj.point(x, g + 0.15, z);
-        if (!p) return;
+        const p = proj.pointNear(x, g + 0.15, z);
+        if (!p.behind) anyFront = true;
         corners.push(p);
       }
+      // Entirely behind the near plane: invisible, skip it. Straddling it:
+      // keep the visible part (clamped corners) instead of dropping the quad.
+      if (!anyFront) return;
       context.fillStyle = color;
       context.beginPath();
       context.moveTo(corners[0].x, corners[0].y);
@@ -1075,8 +1116,11 @@ export function createRenderer(canvas) {
     }
     const strips = [0, state.runwayZ];
     for (const stripZ of strips) {
-      const zStart = Math.max(stripZ, proj.camZ + 8);
-      const zEnd = Math.min(stripZ + RUNWAY.length, proj.camZ + 1800);
+      // Draw the whole strip and let the near-plane guard cull what is
+      // behind the camera — the old north-only z-range (camZ + 8 .. camZ +
+      // 1800) hid the strip whenever the plane turned away from north.
+      const zStart = stripZ;
+      const zEnd = stripZ + RUNWAY.length;
       for (let z = Math.floor(zStart / 34) * 34; z < zEnd; z += 34) {
         if (Math.floor(z / 34) % 2 === 0) markingQuad(-1.6, z, 1.6, z + 17, PALETTE.runwayMark);
       }
@@ -1103,9 +1147,13 @@ export function createRenderer(canvas) {
           context.fill();
         }
       }
-      // Edge lines.
-      markingQuad(-15, zStart, -13.5, zEnd, 'rgba(242, 242, 232, 0.7)');
-      markingQuad(13.5, zStart, 15, zEnd, 'rgba(242, 242, 232, 0.7)');
+      // Edge lines, in 34 m segments like the centreline dashes — the old
+      // single quad spanning the whole strip vanished entirely the moment one
+      // corner went behind the camera during a turn.
+      for (let z = stripZ; z < stripZ + RUNWAY.length; z += 34) {
+        markingQuad(-15, z, -13.5, z + 34, 'rgba(242, 242, 232, 0.7)');
+        markingQuad(13.5, z, 15, z + 34, 'rgba(242, 242, 232, 0.7)');
+      }
     }
   }
 
