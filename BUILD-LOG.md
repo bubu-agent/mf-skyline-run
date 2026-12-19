@@ -35,3 +35,22 @@ Original bush-plane flight game "Skyline Run" (no borrowed names, art or levels)
 - **Live play test** (real keyboard input in headless Chrome, `?seed=1`): Space starts mission 0; W spools throttle to 76 m/s; plane lifts off and climbs out to 64 m (auto-rotate + climb-out to 60 m added after the test caught a W-only player rolling along the valley floor, then crashing into the ungraded strip end — the stale `z > 420` strip guard is now the full 600 m strip); arrow steering advances the plane; P pauses (z frozen) and resumes; 0 console/page errors. Live-play frame saved to `verification/live-play.jpg`.
 - **Dossier gate**: `MAKEFUN_OUTPUT_DIR=/tmp/skyline-out node main.ts` → exit 0, "Skyline Run handed in: game/ 10 files (79,279 bytes), screenshots/ 4 files, dossier.json 490,426 bytes" (limit 1.5 MiB). No network references in `game/` (grep `http` = none).
 - **NOT submitted** — submission waits for febri's order. No money spent (free entry).
+
+## Detail pass (19 Dec 2026, ~19:54 WIB — febri: "kenapa sangat jelek dan tidak detail")
+
+Visuals only — no gameplay, flight model, HUD layout, missions, controls or scoring changed. Files touched: `game/src/render.js`, `game/src/config.js` (3 palette entries added: `skyDeep`, `snow`, `pineLight`). `main.ts`, `vendor/`, `shots.json`, `serve.ts` untouched. Not submitted; repo not pushed (push happens separately).
+
+- **Sky:** deeper gradient (new `skyDeep` zenith), warm haze band hugging the horizon, sun with a wide outer halo + bright rim.
+- **Clouds:** layered gradient puffs (bright domes over a shaded underside) instead of flat ellipses; on-screen size capped so a near cloud cannot smear into a band.
+- **Plane:** shaded wings (root-to-tip gradient + darker leading edge), fuselage gradient with panel seams, wing struts, gradient cabin windows, spinning-prop blur disc at the nose, glowing nav lights, soft radial-gradient ground shadow.
+- **Terrain:** per-quad slope shading (sunlit vs shaded faces), crop furrows, hedgerow lines where field colours meet, river sun-glint, pines rebuilt as 3-tier shaded canopies with trunks.
+- **Ridges:** slope-shaded gradient fill; snow caps only on the very highest peaks (first cut painted a solid white wall — threshold raised, caps shrunk).
+- **Rings:** depth — dim far half, bright glowing near half, thin inner rim, outer halo on the next gate. Missed rings keep the dashed grey style.
+- **HUD:** glass panels got a faint top highlight only; all positions/values unchanged. Crash smoke is now soft-edged instead of hard grey discs.
+- **Fixes during the pass:** `state.terrain.riverDistance` is not exposed on the terrain instance (used `riverX` instead); a module-level `softDisc` helper referenced renderer-local `context` (moved inside `createRenderer`).
+
+## Verification (detail pass)
+
+- **Headless flight tests** (`/tmp/skyline-test.mjs`): ALL PASSED, deterministic (mission 0 score 1653 = 1653).
+- **Screenshots** (same pipeline, Chrome for Testing 158, `?shot=…&seed=1`, 1280×720 JPEG q82): **4/4 PASS, 0 console/page errors** — 1-start (77,115 B), 2-play (115,318 B), 3-win (79,783 B), 4-loss (90,171 B); all four visually inspected after the pass.
+- **Dossier gate**: `MAKEFUN_OUTPUT_DIR=/tmp/skyline-out2 node main.ts` → exit 0, "game/ 10 files (91,115 bytes), screenshots/ 4 files, dossier.json 578,110 bytes" (limit 1.5 MiB).

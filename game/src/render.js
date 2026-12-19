@@ -44,6 +44,23 @@ function haze(hex, t) {
   return `rgb(${r},${g},${b})`;
 }
 
+/** Mix a hex colour toward black by f (0..1) for shaded slopes and edges. */
+function shade(hex, f) {
+  const n = parseInt(hex.slice(1), 16);
+  const r = Math.round(((n >> 16) & 255) * (1 - f));
+  const g = Math.round(((n >> 8) & 255) * (1 - f));
+  const b = Math.round((n & 255) * (1 - f));
+  return `rgb(${r},${g},${b})`;
+}
+
+/** Deterministic 0..1 hash of a world cell, for texture that never flickers. */
+function hash01(x, z) {
+  let h = (Math.floor(x) * 374761393 + Math.floor(z) * 668265263) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+
 export function createRenderer(canvas) {
   const context = canvas.getContext('2d');
   const view = { scale: 1, x: 0, y: 0 };
@@ -91,12 +108,29 @@ export function createRenderer(canvas) {
     context.closePath();
   }
 
-  function glassPanel(x, y, w, h) {
-    context.fillStyle = PALETTE.hudGlass;
+  /** A soft radial-gradient disc: bright core fading to transparent at the rim. */
+  function softDisc(cx, cy, r, inner, outer) {
+    const g = context.createRadialGradient(cx, cy, r * 0.1, cx, cy, r);
+    g.addColorStop(0, inner);
+    g.addColorStop(1, outer);
+    context.fillStyle = g;
+    context.beginPath();
+    context.arc(cx, cy, r, 0, Math.PI * 2);
+    context.fill();
+  }
+
+  function glassPanel(x, y, w, h) {    context.fillStyle = PALETTE.hudGlass;
     roundRect(x, y, w, h, 10);
     context.fill();
     context.strokeStyle = PALETTE.hudFrame;
     context.lineWidth = 1.5;
+    context.stroke();
+    // Faint top highlight so the glass reads as a lit panel edge.
+    context.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+    context.lineWidth = 1;
+    context.beginPath();
+    context.moveTo(x + 10, y + 1);
+    context.lineTo(x + w - 10, y + 1);
     context.stroke();
   }
 
@@ -133,13 +167,22 @@ export function createRenderer(canvas) {
 
   function drawSky(state, horizonY) {
     const grad = context.createLinearGradient(0, 0, 0, FIELD.height);
-    grad.addColorStop(0, PALETTE.skyTop);
+    grad.addColorStop(0, PALETTE.skyDeep);
+    grad.addColorStop(0.22, PALETTE.skyTop);
     grad.addColorStop(0.45, PALETTE.skyMid);
-    grad.addColorStop(0.62, PALETTE.skyLow);
+    grad.addColorStop(0.58, PALETTE.skyLow);
     grad.addColorStop(0.63, PALETTE.horizonGlow);
+    grad.addColorStop(0.66, '#e8b98a');
     grad.addColorStop(1, '#7a6a58');
     context.fillStyle = grad;
     context.fillRect(-40, -40, FIELD.width + 80, FIELD.height + 80);
+    // Warm haze hugging the horizon, so the sky melts into the valley.
+    const hazeBand = context.createLinearGradient(0, horizonY - 70, 0, horizonY + 46);
+    hazeBand.addColorStop(0, 'rgba(255, 217, 160, 0)');
+    hazeBand.addColorStop(0.55, 'rgba(255, 217, 160, 0.20)');
+    hazeBand.addColorStop(1, 'rgba(255, 217, 160, 0)');
+    context.fillStyle = hazeBand;
+    context.fillRect(-40, horizonY - 70, FIELD.width + 80, 116);
     // The sun sits low in the west; its screen spot drifts with the heading.
     const headingDeg = ((state.plane.heading / DEG) % 360 + 360) % 360;
     let azDiff = 250 - headingDeg;
@@ -147,7 +190,13 @@ export function createRenderer(canvas) {
     while (azDiff < -180) azDiff += 360;
     const sunX = CX + azDiff * 7.5;
     const sunY = horizonY - 150;
-    if (sunX > -200 && sunX < FIELD.width + 200) {
+    if (sunX > -320 && sunX < FIELD.width + 320) {
+      // Wide outer halo, then the hot core glow, then the disc with a bright rim.
+      const halo = context.createRadialGradient(sunX, sunY, 4, sunX, sunY, 320);
+      halo.addColorStop(0, 'rgba(255, 214, 140, 0.30)');
+      halo.addColorStop(1, 'rgba(255, 214, 140, 0)');
+      context.fillStyle = halo;
+      context.fillRect(sunX - 320, sunY - 320, 640, 640);
       const glow = context.createRadialGradient(sunX, sunY, 4, sunX, sunY, 150);
       glow.addColorStop(0, PALETTE.sunGlow);
       glow.addColorStop(1, 'rgba(255, 214, 140, 0)');
@@ -157,6 +206,11 @@ export function createRenderer(canvas) {
       context.beginPath();
       context.arc(sunX, sunY, 30, 0, Math.PI * 2);
       context.fill();
+      context.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+      context.lineWidth = 2;
+      context.beginPath();
+      context.arc(sunX, sunY, 32, 0, Math.PI * 2);
+      context.stroke();
     }
   }
 
@@ -167,16 +221,51 @@ export function createRenderer(canvas) {
       const color = far ? PALETTE.mountainFar : PALETTE.mountainNear;
       const base = far ? 92 : 52;
       const shift = (headingDeg / 360) * FIELD.width * (far ? 0.35 : 0.7);
-      context.fillStyle = color;
-      context.beginPath();
-      context.moveTo(-40, horizonY + 2);
+      const pts = [];
+      let maxH = 0;
       for (let x = -40; x <= FIELD.width + 40; x += 16) {
         const u = (((x + shift) % FIELD.width) + FIELD.width) % FIELD.width / FIELD.width;
         const h = state.terrain.ridgeHeight(u, layer) * (far ? 1 : 0.62);
-        context.lineTo(x, horizonY + 2 - base - h * 0.5);
+        if (h > maxH) maxH = h;
+        pts.push({ x, y: horizonY + 2 - base - h * 0.5 });
       }
+      // Sunlit slope shading: the ridge face fades from a lit crest to a dark foot.
+      const top = horizonY + 2 - base - maxH * 0.5;
+      const grad = context.createLinearGradient(0, top, 0, horizonY + 2);
+      grad.addColorStop(0, haze(color, far ? 0.12 : 0.06));
+      grad.addColorStop(1, shade(color, 0.35));
+      context.fillStyle = grad;
+      context.beginPath();
+      context.moveTo(-40, horizonY + 2);
+      for (const p of pts) context.lineTo(p.x, p.y);
       context.lineTo(FIELD.width + 40, horizonY + 2);
       context.closePath();
+      context.fill();
+      // Snow caps on the very highest peaks only, hugging the crest line.
+      const snowLine = maxH * 0.5 * 0.93;
+      context.fillStyle = PALETTE.snow;
+      context.beginPath();
+      let inSnow = false;
+      for (const p of pts) {
+        const crest = horizonY + 2 - base - snowLine;
+        if (p.y < crest + 6) {
+          if (!inSnow) {
+            context.moveTo(p.x, crest + 8);
+            context.lineTo(p.x, p.y);
+            inSnow = true;
+          } else {
+            context.lineTo(p.x, p.y);
+          }
+        } else if (inSnow) {
+          context.lineTo(p.x, crest + 8);
+          context.closePath();
+          inSnow = false;
+        }
+      }
+      if (inSnow) {
+        context.lineTo(FIELD.width + 40, horizonY + 2 - base - snowLine + 8);
+        context.closePath();
+      }
       context.fill();
     }
   }
@@ -218,12 +307,76 @@ export function createRenderer(canvas) {
         const strip = stripColor(mid.x, mid.z, state);
         const base = strip ?? state.terrain.groundColor(mid.x, mid.z);
         const fade = clamp((f0 - 200) / (VIEW_DISTANCE - 200), 0, 0.62);
+        const quad = new Path2D();
+        quad.moveTo(corners[0].x, corners[0].y);
+        for (let k = 1; k < 4; k += 1) quad.lineTo(corners[k].x, corners[k].y);
+        quad.closePath();
         context.fillStyle = haze(base, fade);
-        context.beginPath();
-        context.moveTo(corners[0].x, corners[0].y);
-        for (let k = 1; k < 4; k += 1) context.lineTo(corners[k].x, corners[k].y);
-        context.closePath();
-        context.fill();
+        context.fill(quad);
+        if (!strip && f0 < 1600) {
+          const isRiver = Math.abs(mid.x - state.terrain.riverX(mid.z)) < 20;
+          // Slope relief: ground falling away from the camera catches the low sun,
+          // ground rising away falls into shade — the valley stops looking flat.
+          const wNear = proj.world((r0 + r1) / 2, f0);
+          const wFar = proj.world((r0 + r1) / 2, f1);
+          const slope = groundHeight(wFar.x, wFar.z) - groundHeight(wNear.x, wNear.z);
+          if (slope > 0.6) {
+            context.fillStyle = `rgba(8, 14, 28, ${Math.min(0.16, slope * 0.006)})`;
+            context.fill(quad);
+          } else if (slope < -0.6) {
+            context.fillStyle = `rgba(255, 238, 196, ${Math.min(0.10, -slope * 0.004)})`;
+            context.fill(quad);
+          }
+          if (isRiver) {
+            // Sun glint running down the water.
+            context.strokeStyle = 'rgba(255, 255, 255, 0.13)';
+            context.lineWidth = Math.max(2, (corners[3].y - corners[0].y) * 0.12);
+            context.beginPath();
+            context.moveTo(corners[0].x, corners[0].y);
+            context.lineTo(corners[2].x, corners[2].y);
+            context.stroke();
+            context.strokeStyle = 'rgba(255, 255, 255, 0.07)';
+            context.beginPath();
+            context.moveTo(corners[3].x, corners[3].y);
+            context.lineTo(corners[1].x, corners[1].y);
+            context.stroke();
+          } else {
+            // Crop furrows across the field, clipped to the quad.
+            if (f0 < 1200) {
+              context.save();
+              context.clip(quad);
+              context.strokeStyle = 'rgba(0, 0, 0, 0.07)';
+              context.lineWidth = 1.5;
+              for (const t of [0.3, 0.55, 0.8]) {
+                const lx = corners[0].x + (corners[3].x - corners[0].x) * t;
+                const ly = corners[0].y + (corners[3].y - corners[0].y) * t;
+                const rx = corners[1].x + (corners[2].x - corners[1].x) * t;
+                const ry = corners[1].y + (corners[2].y - corners[1].y) * t;
+                context.beginPath();
+                context.moveTo(lx, ly);
+                context.lineTo(rx, ry);
+                context.stroke();
+              }
+              context.restore();
+            }
+            // Hedgerow where this field meets a different-coloured neighbour.
+            const here = state.terrain.fieldColor(mid.x, mid.z);
+            context.strokeStyle = 'rgba(22, 44, 22, 0.38)';
+            context.lineWidth = 2;
+            if (state.terrain.fieldColor(mid.x - 130, mid.z) !== here) {
+              context.beginPath();
+              context.moveTo(corners[0].x, corners[0].y);
+              context.lineTo(corners[3].x, corners[3].y);
+              context.stroke();
+            }
+            if (state.terrain.fieldColor(mid.x + 130, mid.z) !== here) {
+              context.beginPath();
+              context.moveTo(corners[1].x, corners[1].y);
+              context.lineTo(corners[2].x, corners[2].y);
+              context.stroke();
+            }
+          }
+        }
       }
       // Pines on the near ground: one per hash cell, as small billboards.
       if (f0 < TREE_RANGE) {
@@ -241,38 +394,62 @@ export function createRenderer(canvas) {
           const hgt = 13 * size * p.s;
           if (hgt < 2 || hgt > 200) continue;
           const wd = hgt * 0.55;
-          context.fillStyle = PALETTE.tree;
-          context.fillRect(p.x - wd * 0.08, p.y - hgt * 0.25, wd * 0.16, hgt * 0.25);
-          context.fillStyle = PALETTE.treeTop;
-          context.beginPath();
-          context.moveTo(p.x, p.y - hgt);
-          context.lineTo(p.x - wd / 2, p.y - hgt * 0.2);
-          context.lineTo(p.x + wd / 2, p.y - hgt * 0.2);
-          context.closePath();
-          context.fill();
+          // Trunk, then three stacked canopy tiers: dark base, mid green, lit tip.
+          context.fillStyle = '#4a3626';
+          context.fillRect(p.x - wd * 0.07, p.y - hgt * 0.28, wd * 0.14, hgt * 0.28);
+          const tiers = [
+            { top: 0.62, base: 0.18, w: 1, color: PALETTE.tree },
+            { top: 0.85, base: 0.42, w: 0.72, color: PALETTE.treeTop },
+            { top: 1, base: 0.68, w: 0.45, color: PALETTE.pineLight },
+          ];
+          for (const tier of tiers) {
+            context.fillStyle = tier.color;
+            context.beginPath();
+            context.moveTo(p.x, p.y - hgt * tier.top);
+            context.lineTo(p.x - (wd * tier.w) / 2, p.y - hgt * tier.base);
+            context.lineTo(p.x + (wd * tier.w) / 2, p.y - hgt * tier.base);
+            context.closePath();
+            context.fill();
+          }
         }
       }
     }
   }
 
   function drawClouds(state, proj) {
+    // Layered puffs: a shaded base, then bright gradient domes on top, so each
+    // cloud reads as a lit volume instead of a flat ellipse.
+    const puffs = [
+      { dx: 0, dy: 0, r: 1 },
+      { dx: -0.55, dy: 0.12, r: 0.62 },
+      { dx: 0.55, dy: 0.12, r: 0.62 },
+      { dx: -0.28, dy: -0.14, r: 0.7 },
+      { dx: 0.28, dy: -0.1, r: 0.66 },
+    ];
     for (const cloud of state.terrain.clouds) {
       const p = proj.point(cloud.x, cloud.y, cloud.z);
       if (!p || p.f > VIEW_DISTANCE) continue;
-      const size = cloud.size * p.s * 0.9;
+      // Cap the drawn size: a cloud right next to the camera must not smear
+      // into a solid band across the whole sky.
+      const size = Math.min(cloud.size * p.s * 0.8, 150);
       if (size < 4) continue;
       const alpha = clamp(1 - p.f / VIEW_DISTANCE, 0.25, 0.9);
       context.globalAlpha = alpha;
-      context.fillStyle = PALETTE.cloud;
-      context.beginPath();
-      context.ellipse(p.x, p.y, size, size * 0.36, 0, 0, Math.PI * 2);
-      context.ellipse(p.x - size * 0.55, p.y + size * 0.08, size * 0.6, size * 0.26, 0, 0, Math.PI * 2);
-      context.ellipse(p.x + size * 0.55, p.y + size * 0.08, size * 0.6, size * 0.26, 0, 0, Math.PI * 2);
-      context.fill();
+      // Cool shaded underside first, slightly low.
       context.fillStyle = PALETTE.cloudShade;
       context.beginPath();
-      context.ellipse(p.x, p.y + size * 0.16, size * 0.85, size * 0.18, 0, 0, Math.PI * 2);
+      context.ellipse(p.x, p.y + size * 0.18, size * 0.8, size * 0.2, 0, 0, Math.PI * 2);
       context.fill();
+      // Bright domes with soft radial falloff.
+      for (const puff of puffs) {
+        softDisc(
+          p.x + puff.dx * size,
+          p.y + puff.dy * size,
+          size * puff.r * 0.52,
+          'rgba(255, 252, 246, 0.95)',
+          'rgba(255, 252, 246, 0)',
+        );
+      }
       context.globalAlpha = 1;
     }
   }
@@ -361,20 +538,52 @@ export function createRenderer(canvas) {
       if (radius < 2.5) continue;
       const isNext = i === state.ringIndex;
       const pulse = isNext ? 1 + 0.08 * Math.sin(time * 5) : 1;
+      const baseColor = ring.passed ? PALETTE.ringDone : ring.missed ? '#8b93a3' : PALETTE.ringNext;
+      const dimColor = ring.passed ? '#2f7d54' : ring.missed ? '#6a7180' : '#b97e1e';
+      const lw = Math.max(2, 5 * p.s * 0.4) * pulse;
       context.save();
       context.globalAlpha = clamp(1.15 - p.f / VIEW_DISTANCE, 0.35, 1);
-      if (isNext) {
-        context.shadowColor = PALETTE.ringNextGlow;
-        context.shadowBlur = 22;
-      }
-      context.strokeStyle = ring.passed ? PALETTE.ringDone : ring.missed ? '#8b93a3' : PALETTE.ringNext;
-      context.lineWidth = Math.max(2, 5 * p.s * 0.4) * pulse;
       if (ring.missed) context.setLineDash([8, 8]);
-      context.beginPath();
-      context.arc(p.x, p.y, radius * pulse, 0, Math.PI * 2);
-      context.stroke();
+      if (isNext) {
+        // Outer halo so the next gate reads from far away.
+        context.strokeStyle = PALETTE.ringNextGlow;
+        context.lineWidth = lw * 2.4;
+        context.beginPath();
+        context.arc(p.x, p.y, radius * pulse, 0, Math.PI * 2);
+        context.stroke();
+      }
+      if (!ring.missed) {
+        // Depth: the far (top) half of the hoop is dimmer, the near (bottom)
+        // half bright with a glow — the ring reads as a torus, not a flat disc.
+        context.strokeStyle = dimColor;
+        context.lineWidth = lw * 0.8;
+        context.beginPath();
+        context.arc(p.x, p.y, radius * pulse, Math.PI, Math.PI * 2);
+        context.stroke();
+        if (isNext) {
+          context.shadowColor = PALETTE.ringNextGlow;
+          context.shadowBlur = 22;
+        }
+        context.strokeStyle = baseColor;
+        context.lineWidth = lw;
+        context.beginPath();
+        context.arc(p.x, p.y, radius * pulse, 0, Math.PI);
+        context.stroke();
+        context.shadowBlur = 0;
+        // Thin bright inner rim on the near half.
+        context.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+        context.lineWidth = Math.max(1, lw * 0.3);
+        context.beginPath();
+        context.arc(p.x, p.y, radius * pulse * 0.92, Math.PI * 0.15, Math.PI * 0.85);
+        context.stroke();
+      } else {
+        context.strokeStyle = baseColor;
+        context.lineWidth = lw;
+        context.beginPath();
+        context.arc(p.x, p.y, radius * pulse, 0, Math.PI * 2);
+        context.stroke();
+      }
       context.setLineDash([]);
-      context.shadowBlur = 0;
       // Chevrons on the hoop, pointing the way through.
       context.fillStyle = ring.passed ? PALETTE.ringDone : PALETTE.ringNext;
       for (let k = -1; k <= 1; k += 1) {
@@ -402,10 +611,7 @@ export function createRenderer(canvas) {
       const age = 1 - puff.life / puff.maxLife;
       const size = Math.min(puff.size * p.s * (0.6 + age), 240);
       context.globalAlpha = clamp(0.75 * (1 - age), 0.05, 0.75);
-      context.fillStyle = '#5a5a58';
-      context.beginPath();
-      context.arc(p.x, p.y, Math.max(2, size), 0, Math.PI * 2);
-      context.fill();
+      softDisc(p.x, p.y, Math.max(2, size), 'rgba(96, 96, 94, 0.85)', 'rgba(96, 96, 94, 0)');
       context.globalAlpha = 1;
     }
   }
@@ -418,19 +624,29 @@ export function createRenderer(canvas) {
     context.save();
     context.translate(px, py);
     context.rotate(roll);
-    // Soft shadow on the ground far below, when low.
+    // Soft shadow on the ground far below, when low — a fading disc, not a hard blob.
     const ground = state.groundHeight(plane.x, plane.z);
     const heightAbove = plane.alt - ground;
     if (heightAbove < 120 && !plane.onGround) {
-      context.globalAlpha = clamp(0.35 - heightAbove / 400, 0.06, 0.35);
-      context.fillStyle = '#101418';
+      const shY = 236 - heightAbove * 0.4;
+      const shA = clamp(0.35 - heightAbove / 400, 0.06, 0.35);
+      context.save();
+      context.translate(0, shY);
+      context.scale(1, 0.13);
+      const shGrad = context.createRadialGradient(0, 0, 6, 0, 0, 90);
+      shGrad.addColorStop(0, `rgba(16, 20, 24, ${shA})`);
+      shGrad.addColorStop(1, 'rgba(16, 20, 24, 0)');
+      context.fillStyle = shGrad;
       context.beginPath();
-      context.ellipse(0, 236 - heightAbove * 0.4, 90, 12, 0, 0, Math.PI * 2);
+      context.arc(0, 0, 90, 0, Math.PI * 2);
       context.fill();
-      context.globalAlpha = 1;
+      context.restore();
     }
-    // Wings: wide, slight dihedral, orange-red with cream tips.
-    context.fillStyle = PALETTE.planeBody;
+    // Wings: shaded spans, sunlit at the tips, with a darker leading edge.
+    const wingGradL = context.createLinearGradient(-34, 0, -172, 0);
+    wingGradL.addColorStop(0, '#d94a28');
+    wingGradL.addColorStop(1, '#f4825a');
+    context.fillStyle = wingGradL;
     context.beginPath();
     context.moveTo(-34, -6);
     context.lineTo(-168, -30);
@@ -438,6 +654,10 @@ export function createRenderer(canvas) {
     context.lineTo(-34, 16);
     context.closePath();
     context.fill();
+    const wingGradR = context.createLinearGradient(34, 0, 172, 0);
+    wingGradR.addColorStop(0, '#d94a28');
+    wingGradR.addColorStop(1, '#f4825a');
+    context.fillStyle = wingGradR;
     context.beginPath();
     context.moveTo(34, -6);
     context.lineTo(168, -30);
@@ -445,6 +665,14 @@ export function createRenderer(canvas) {
     context.lineTo(34, 16);
     context.closePath();
     context.fill();
+    context.strokeStyle = 'rgba(90, 20, 8, 0.45)';
+    context.lineWidth = 2;
+    context.beginPath();
+    context.moveTo(-34, -6);
+    context.lineTo(-168, -30);
+    context.moveTo(34, -6);
+    context.lineTo(168, -30);
+    context.stroke();
     context.fillStyle = PALETTE.planeCream;
     context.beginPath();
     context.moveTo(-168, -30);
@@ -460,8 +688,42 @@ export function createRenderer(canvas) {
     context.lineTo(172, -12);
     context.closePath();
     context.fill();
-    // Fuselage: tapered body, cream top, red belly stripe, seen from behind-above.
-    context.fillStyle = PALETTE.planeCream;
+    // Wing struts tying the wings to the fuselage.
+    context.strokeStyle = 'rgba(60, 38, 28, 0.55)';
+    context.lineWidth = 3;
+    context.beginPath();
+    context.moveTo(-28, 8);
+    context.lineTo(-92, -20);
+    context.moveTo(28, 8);
+    context.lineTo(92, -20);
+    context.stroke();
+    // Spinning prop, seen edge-on from behind: a translucent disc at the nose,
+    // the fuselage drawn over its middle so only the arc and tips show.
+    if (!plane.onGround || plane.throttle > 0.05) {
+      context.save();
+      context.translate(0, -64);
+      context.scale(0.16, 1);
+      const propGrad = context.createRadialGradient(0, 0, 4, 0, 0, 52);
+      propGrad.addColorStop(0, 'rgba(225, 230, 235, 0.55)');
+      propGrad.addColorStop(0.75, 'rgba(225, 230, 235, 0.22)');
+      propGrad.addColorStop(1, 'rgba(225, 230, 235, 0)');
+      context.fillStyle = propGrad;
+      context.beginPath();
+      context.arc(0, 0, 52, 0, Math.PI * 2);
+      context.fill();
+      context.restore();
+      context.fillStyle = 'rgba(40, 44, 52, 0.8)';
+      context.beginPath();
+      context.arc(0, -64, 4, 0, Math.PI * 2);
+      context.fill();
+    }
+    // Fuselage: tapered body, sunlit cream top fading to a warmer belly,
+    // seen from behind-above.
+    const fusGrad = context.createLinearGradient(0, -66, 0, 78);
+    fusGrad.addColorStop(0, '#fbf3df');
+    fusGrad.addColorStop(0.55, PALETTE.planeCream);
+    fusGrad.addColorStop(1, '#e3cd9f');
+    context.fillStyle = fusGrad;
     context.beginPath();
     context.moveTo(-30, -52);
     context.quadraticCurveTo(0, -66, 30, -52);
@@ -469,6 +731,15 @@ export function createRenderer(canvas) {
     context.quadraticCurveTo(0, 78, -38, 62);
     context.closePath();
     context.fill();
+    // Panel seams across the fuselage.
+    context.strokeStyle = 'rgba(90, 60, 30, 0.18)';
+    context.lineWidth = 1.5;
+    context.beginPath();
+    context.moveTo(-33, -18);
+    context.quadraticCurveTo(0, -24, 33, -18);
+    context.moveTo(-36, 12);
+    context.quadraticCurveTo(0, 6, 36, 12);
+    context.stroke();
     context.fillStyle = PALETTE.planeBody;
     context.beginPath();
     context.moveTo(-38, 62);
@@ -477,8 +748,11 @@ export function createRenderer(canvas) {
     context.lineTo(-30, 34);
     context.closePath();
     context.fill();
-    // Cabin windows: two lit panes catching the low sun.
-    context.fillStyle = PALETTE.planeGlass;
+    // Cabin windows: two panes with a sky gradient and a sun streak.
+    const glassGrad = context.createLinearGradient(0, -44, 0, -24);
+    glassGrad.addColorStop(0, '#cdeefb');
+    glassGrad.addColorStop(1, '#5fa8c4');
+    context.fillStyle = glassGrad;
     roundRect(-22, -44, 17, 20, 4);
     context.fill();
     roundRect(5, -44, 17, 20, 4);
@@ -519,11 +793,13 @@ export function createRenderer(canvas) {
     context.fill();
     // Registration on the fin.
     plainText('SR-7', 4, 44, 11, PALETTE.planeCream, 'center');
-    // Nav lights: red left, green right, white tail strobe blinking.
+    // Nav lights: red left, green right, white tail strobe blinking — each with a soft glow.
+    softDisc(-170, -20, 12, 'rgba(255, 59, 48, 0.55)', 'rgba(255, 59, 48, 0)');
     context.fillStyle = '#ff3b30';
     context.beginPath();
     context.arc(-170, -20, 4, 0, Math.PI * 2);
     context.fill();
+    softDisc(170, -20, 12, 'rgba(52, 209, 123, 0.55)', 'rgba(52, 209, 123, 0)');
     context.fillStyle = '#34d17b';
     context.beginPath();
     context.arc(170, -20, 4, 0, Math.PI * 2);

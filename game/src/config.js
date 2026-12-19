@@ -109,6 +109,7 @@ export const SCORE = {
 
 export const PALETTE = {
   backdrop: '#0d1526',
+  skyDeep: '#12294f',
   skyTop: '#1c3a6e',
   skyMid: '#5d8fc4',
   skyLow: '#f2b06e',
@@ -117,6 +118,7 @@ export const PALETTE = {
   sunGlow: 'rgba(255, 214, 140, 0.55)',
   mountainFar: '#5b6f96',
   mountainNear: '#3d4f73',
+  snow: '#eef3fa',
   fieldA: '#5d8a3c',
   fieldB: '#7fae4e',
   fieldC: '#c9a94f',
@@ -128,6 +130,7 @@ export const PALETTE = {
   runwayMark: '#f2f2e8',
   tree: '#2c5230',
   treeTop: '#3d7038',
+  pineLight: '#569448',
   cloud: 'rgba(255, 250, 240, 0.92)',
   cloudShade: 'rgba(214, 206, 196, 0.85)',
   planeBody: '#e8542f',
