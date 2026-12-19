@@ -5,7 +5,7 @@
 // dead level and the world sits still while the plane does all the banking,
 // and the ground is projected quad by quad from the terrain's own height
 // function. The HUD and panels are drawn unrotated on top.
-import { FIELD, FOCAL, FONT, PALETTE, RING, RUNWAY, VIEW_DISTANCE } from './config.js?v=final7';
+import { FIELD, FOCAL, FONT, PALETTE, RING, RUNWAY, VIEW_DISTANCE } from './config.js?v=final8';
 
 export const SCREEN_TITLE = 'title';
 export const SCREEN_PLAY = 'play';
@@ -278,24 +278,29 @@ export function createRenderer(canvas) {
         const s = FOCAL / f;
         return { x: CX + r * s, y: horizonY + (camAlt - wy) * s, s, f };
       },
-      /** Like point(), but a corner behind the near plane is clamped to f = 8
-          instead of vanishing — a road/runway quad straddling the camera keeps
-          its visible part instead of dropping the whole 34 m segment. The
-          corner is flagged `behind`, so callers can still drop a quad that is
-          entirely behind the camera (its clamped polygon would otherwise
-          smear across the screen). Screen coords are clamped to a wide margin
-          so a far-behind corner never feeds giant coordinates to the canvas. */
-      pointNear(wx, wy, wz) {
+      /** Like point(), but a corner behind the near plane is clamped to
+          minF instead of vanishing — a road/runway quad straddling the
+          camera keeps its visible part instead of dropping the whole 34 m
+          segment. The corner is flagged `behind`, so callers can still drop
+          a quad that is entirely behind the camera (its clamped polygon
+          would otherwise smear across the screen). Screen coords are clamped
+          to a wide margin so a far-behind corner never feeds giant
+          coordinates to the canvas. The ground mesh passes minF 2.5: on a
+          tall portrait field the ground closer than 8 m fills the bottom
+          third of the screen, and with the default clamp it stayed the sky
+          gradient's tan bottom stop — the huge flat tan band in febri's
+          takeoff video. */
+      pointNear(wx, wy, wz, minF = 8) {
         const dx = wx - camX;
         const dz = wz - camZ;
         const f0 = dx * sinH + dz * cosH;
         const r = dx * cosH - dz * sinH;
-        const f = f0 < 8 ? 8 : f0;
+        const f = f0 < minF ? minF : f0;
         const s = FOCAL / f;
         return {
           x: clamp(CX + r * s, -12000, FIELD.width + 12000),
           y: clamp(horizonY + (camAlt - wy) * s, -12000, FIELD.height + 12000),
-          s, f, behind: f0 < 8,
+          s, f, behind: f0 < minF,
         };
       },
       /** Relative (right r, forward f) -> world (x, z). */
@@ -438,7 +443,9 @@ export function createRenderer(canvas) {
   function stripColor(wx, wz, state) {
     if (Math.abs(wx) <= RUNWAY.halfWidth) {
       if ((wz >= 0 && wz <= RUNWAY.length) || (wz >= state.runwayZ && wz <= state.runwayZ + RUNWAY.length)) {
-        if (Math.abs(wx) <= 1.6 && Math.floor(wz / 34) % 2 === 0) return PALETTE.runwayMark;
+        // 2 m centreline, not 3.2 m: the wide stripe was a giant white slab
+        // filling the runway whenever the camera was right over a dash.
+        if (Math.abs(wx) <= 1.0 && Math.floor(wz / 34) % 2 === 0) return PALETTE.runwayMark;
         return PALETTE.runway;
       }
     }
@@ -450,7 +457,11 @@ export function createRenderer(canvas) {
     const slices = [];
     for (let i = 0; i < GROUND_SLICES; i += 1) {
       const t = i / (GROUND_SLICES - 1);
-      slices.push(10 + (VIEW_DISTANCE - 10) * t * t);
+      // First slice at 2.5 m, not 10 m: on a tall portrait field the ground
+      // closer than 10 m fills the bottom third of the screen at takeoff,
+      // and the old 10 m start left it as the sky gradient's tan bottom
+      // stop — the huge flat tan band in febri's video.
+      slices.push(2.5 + (VIEW_DISTANCE - 2.5) * t * t);
     }
     for (let s = slices.length - 1; s >= 0; s -= 1) {
       const f0 = slices[s];
@@ -461,21 +472,28 @@ export function createRenderer(canvas) {
         const mid = proj.world((r0 + r1) / 2, (f0 + f1) / 2);
         const corners = [];
         const ghs = [];
-        let ok = true;
+        // Near-plane clipping, not whole-quad drops: a corner closer than
+        // 2.5 m is clamped to 2.5 m, so the nearest ground rows stretch to
+        // the bottom edge of the screen instead of ending at ~71% of a tall
+        // portrait field. Only a quad whose corners are ALL behind the
+        // camera is skipped.
+        let anyFront = false;
         for (const [r, f] of [[r0, f0], [r1, f0], [r1, f1], [r0, f1]]) {
           const w = proj.world(r, f);
           const g = groundHeight(w.x, w.z);
-          const p = proj.point(w.x, g, w.z);
-          if (!p) { ok = false; break; }
+          const p = proj.pointNear(w.x, g, w.z, 2.5);
+          if (!p.behind) anyFront = true;
           corners.push(p);
           ghs.push(g);
         }
-        if (!ok) continue;
+        if (!anyFront) continue;
         const strip = stripColor(mid.x, mid.z, state);
         const base = strip ?? state.terrain.groundColor(mid.x, mid.z);
         // Per-quad tint: neighbouring quads never share one flat colour, even
         // inside a single field — the ground reads as mottled plots, not sheets.
-        const tint = strip ? 0 : (hash01(mid.x / 40, mid.z / 40) - 0.5) * 0.22;
+        // 12 m hash at +/-18%: at the old 40 m / +/-11% the near quads (14-28 m
+        // wide) all tinted alike, so a whole field read as one flat square.
+        const tint = strip ? 0 : (hash01(mid.x / 12, mid.z / 12) - 0.5) * 0.36;
         const colour = mixHex(base, tint);
         const fade = clamp((f0 - 200) / (VIEW_DISTANCE - 200), 0, 0.62);
         const quad = new Path2D();
@@ -544,6 +562,56 @@ export function createRenderer(canvas) {
             context.lineTo(corners[3].x + (corners[2].x - corners[3].x) * t, corners[3].y + (corners[2].y - corners[3].y) * t);
             context.stroke();
           } else {
+            // Quad screen area (parallelogram cross product, FIELD px): the
+            // near quads are enormous on a phone, so this gates the
+            // micro-plot overlay and sizes the speckles below.
+            const area = Math.abs(
+              (corners[1].x - corners[0].x) * (corners[3].y - corners[0].y) -
+                (corners[3].x - corners[0].x) * (corners[1].y - corners[0].y),
+            );
+            // Micro-plots: a big near quad is one flat field colour on screen
+            // — the "giant square" in febri's banking video. Split it 2x2
+            // into sub-plots tinted from a 12 m hash, so the near ground
+            // reads as patchwork instead of a sheet. Same field colour
+            // family, just varied brightness — the plots stay one field,
+            // not a checkerboard of different crops.
+            if (f0 < 200 && area > 20000) {
+              let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+              for (const c of corners) {
+                if (c.x < minX) minX = c.x;
+                if (c.x > maxX) maxX = c.x;
+                if (c.y < minY) minY = c.y;
+                if (c.y > maxY) maxY = c.y;
+              }
+              if (maxY > 0 && minY < FIELD.height && maxX > 0 && minX < FIELD.width) {
+                context.save();
+                context.clip(quad);
+                const lerp = (a, b, t) => a + (b - a) * t;
+                // Bilinear interpolation of the parent's projected corners:
+                // u runs along r (c0->c1), v runs along f (c0->c3).
+                const bp = (u, v) => ({
+                  x: lerp(lerp(corners[0].x, corners[1].x, u), lerp(corners[3].x, corners[2].x, u), v),
+                  y: lerp(lerp(corners[0].y, corners[1].y, u), lerp(corners[3].y, corners[2].y, u), v),
+                });
+                for (let a = 0; a < 2; a += 1) {
+                  for (let b = 0; b < 2; b += 1) {
+                    const u0 = a / 2, u1 = (a + 1) / 2, v0 = b / 2, v1 = (b + 1) / 2;
+                    const sw = proj.world(r0 + (r1 - r0) * (u0 + u1) / 2, f0 + (f1 - f0) * (v0 + v1) / 2);
+                    const st = (hash01(sw.x / 12, sw.z / 12) - 0.5) * 0.36;
+                    context.fillStyle = haze(mixHex(base, st), fade);
+                    const p00 = bp(u0, v0), p10 = bp(u1, v0), p11 = bp(u1, v1), p01 = bp(u0, v1);
+                    context.beginPath();
+                    context.moveTo(p00.x, p00.y);
+                    context.lineTo(p10.x, p10.y);
+                    context.lineTo(p11.x, p11.y);
+                    context.lineTo(p01.x, p01.y);
+                    context.closePath();
+                    context.fill();
+                  }
+                }
+                context.restore();
+              }
+            }
             // Crop furrows across the field, clipped to the quad. The row
             // direction varies per field (hash of the cell), so neighbouring
             // fields read as different crops instead of one striped sheet.
@@ -553,7 +621,11 @@ export function createRenderer(canvas) {
               context.save();
               context.clip(quad);
               context.strokeStyle = 'rgba(0, 0, 0, 0.13)';
-              context.lineWidth = 2;
+              // Thicker on big on-screen quads: a 2 px FIELD line is
+              // sub-pixel on a phone (the FIELD is drawn at ~0.3x), so the
+              // furrows vanished exactly where they were needed most.
+              const quadH = Math.max(Math.abs(corners[3].y - corners[0].y), Math.abs(corners[2].y - corners[1].y));
+              context.lineWidth = clamp(quadH / 40, 2, 5);
               const alongZ = hash01(mid.x / 55, mid.z / 55) > 0.5;
               for (const t of [0.14, 0.32, 0.5, 0.68, 0.86]) {
                 context.beginPath();
@@ -595,16 +667,15 @@ export function createRenderer(canvas) {
             // Mottling: speckles so no near quad is one flat colour. Only the
             // big on-screen quads get them, so the cost stays bounded — the
             // giant flat green in febri's video was exactly these quads.
+            // Count and size grow with the quad: 6 fixed dots on a quad
+            // filling a third of a phone screen are invisible.
             if (f0 < 700) {
-              const area = Math.abs(
-                (corners[1].x - corners[0].x) * (corners[3].y - corners[0].y) -
-                  (corners[3].x - corners[0].x) * (corners[1].y - corners[0].y),
-              );
               if (area > 9000) {
-                const radius = Math.min(9, Math.max(2, Math.sqrt(area) / 28));
+                const count = clamp(Math.round(area / 8000), 6, 28);
+                const radius = Math.min(12, Math.max(2, Math.sqrt(area) / 28));
                 context.save();
                 context.clip(quad);
-                for (let k = 0; k < 6; k += 1) {
+                for (let k = 0; k < count; k += 1) {
                   const u = hash01(mid.x / 40 + k * 7, mid.z / 40);
                   const v = hash01(mid.x / 40, mid.z / 40 + k * 7);
                   const sx = corners[0].x + (corners[1].x - corners[0].x) * u + (corners[3].x - corners[0].x) * v;
@@ -978,10 +1049,12 @@ export function createRenderer(canvas) {
       plane.z + oz + Math.cos(plane.heading) * 14,
     );
     const ang = nose ? Math.atan2(nose.y - c.y, nose.x - c.x) : 0;
-    const alpha = clamp(0.30 - heightAbove / 1400, 0.05, 0.30);
+    // Light and soft: at 0.30 the shadow was a near-black hole on the dark
+    // runway at takeoff height — the "big dark patch" in febri's video.
+    const alpha = clamp(0.16 - heightAbove / 900, 0.03, 0.16);
     const span = Math.max(6, 11 * c.s * 0.66);
     // Soft blurred base, then a sharper silhouette on top.
-    softDisc(c.x, c.y, span * 0.55, `rgba(16, 20, 24, ${alpha * 0.45})`, 'rgba(16, 20, 24, 0)');
+    softDisc(c.x, c.y, span * 0.7, `rgba(16, 20, 24, ${alpha * 0.45})`, 'rgba(16, 20, 24, 0)');
     context.save();
     context.translate(c.x, c.y);
     context.rotate(ang);
@@ -1131,10 +1204,15 @@ export function createRenderer(canvas) {
       const zStart = stripZ;
       const zEnd = stripZ + RUNWAY.length;
       for (let z = Math.floor(zStart / 34) * 34; z < zEnd; z += 34) {
-        if (Math.floor(z / 34) % 2 === 0) markingQuad(-1.6, z, 1.6, z + 17, PALETTE.runwayMark);
+        if (Math.floor(z / 34) % 2 === 0) markingQuad(-1.0, z, 1.0, z + 17, PALETTE.runwayMark);
       }
-      // Threshold bars at the strip's start.
-      markingQuad(-14, stripZ + 2, 14, stripZ + 9, PALETTE.runwayMark);
+      // Threshold "piano keys" at the strip's start: six separate stripes,
+      // not one solid 28 m white slab — the solid bar filled the whole
+      // runway width as a giant white block whenever the threshold was close.
+      for (let k = 0; k < 6; k += 1) {
+        const x0 = -14 + k * 4.9;
+        markingQuad(x0, stripZ + 2, x0 + 3.2, stripZ + 9, PALETTE.runwayMark);
+      }
       // Touchdown zone bars, 150 m and 300 m past the threshold.
       for (const tz of [150, 300]) {
         markingQuad(-12, stripZ + tz, -4, stripZ + tz + 12, PALETTE.runwayMark);

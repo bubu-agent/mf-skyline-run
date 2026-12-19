@@ -4,13 +4,13 @@
 //
 // ?seed=N fixes the mission layout. ?shot=start|play|win|loss (with &seed=N) stages that scene
 // instead of running the loop, paints it twice and sets window.__shotReady for a screenshot.
-import { BEST_KEY, STEP } from './config.js?v=final7';
-import { createRandom } from './random.js?v=final7';
-import { createWorld, EVENT_CRASH, EVENT_FUEL_EMPTY, EVENT_LANDED, EVENT_RING, EVENT_TOUCHDOWN } from './world.js?v=final7';
-import { ACTION_CONFIRM, ACTION_MISSION_1, ACTION_MISSION_2, ACTION_MISSION_3, ACTION_MUTE, ACTION_PAUSE, ACTION_RESTART, createInput } from './input.js?v=final7';
-import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js?v=final7';
-import { createSound } from './sound.js?v=final7';
-import { stageShot } from './shots.js?v=final7';
+import { BEST_KEY, STEP } from './config.js?v=final8';
+import { createRandom } from './random.js?v=final8';
+import { createWorld, EVENT_CRASH, EVENT_FUEL_EMPTY, EVENT_LANDED, EVENT_RING, EVENT_TOUCHDOWN } from './world.js?v=final8';
+import { ACTION_CONFIRM, ACTION_MISSION_1, ACTION_MISSION_2, ACTION_MISSION_3, ACTION_MUTE, ACTION_PAUSE, ACTION_RESTART, createInput } from './input.js?v=final8';
+import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js?v=final8';
+import { createSound } from './sound.js?v=final8';
+import { stageShot } from './shots.js?v=final8';
 
 /** The longest frame the loop catches up on; a longer stall (a hidden tab) is dropped, not replayed. */
 const MAX_FRAME = 0.25;
