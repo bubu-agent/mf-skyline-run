@@ -4,7 +4,7 @@
 // The mouse steers too: hold the pointer and the plane banks and pitches toward
 // it. Pointer Events cover mouse and touch in one path, and coordinates are
 // mapped against the 1280x720 field, so they are correct at any screen density.
-import { FIELD } from './config.js?v=final2';
+import { FIELD } from './config.js?v=final3';
 
 export const ACTION_CONFIRM = 1;
 export const ACTION_PAUSE = 2;

@@ -1,9 +1,10 @@
 // Drawing only: the world's state and the current screen in, pixels out. The 1280x720
 // playfield is scaled to fit the window and centred. The world is drawn in a chase
-// view from behind the plane: the camera rolls with the bank, so the horizon tilts
-// while the plane stays near level, and the ground is projected quad by quad from
-// the terrain's own height function. The HUD and panels are drawn unrotated on top.
-import { FIELD, FOCAL, FONT, PALETTE, RING, RUNWAY, VIEW_DISTANCE } from './config.js?v=final2';
+// view from behind the plane: the chase camera rolls only a fraction of the
+// bank, so the horizon stays mostly level while the plane banks against it,
+// and the ground is projected quad by quad from the terrain's own height
+// function. The HUD and panels are drawn unrotated on top.
+import { FIELD, FOCAL, FONT, PALETTE, RING, RUNWAY, VIEW_DISTANCE } from './config.js?v=final3';
 
 export const SCREEN_TITLE = 'title';
 export const SCREEN_PLAY = 'play';
@@ -102,6 +103,28 @@ export function createRenderer(canvas) {
   const spdLabel = cachedLabel('');
   const altLabel = cachedLabel('');
   const scoreLabel = cachedLabel('');
+
+  // Steady chase camera: the camera rolls only ~25% of the plane's bank, and
+  // it eases toward that target instead of snapping with the stick — the
+  // horizon stays mostly level while the plane visibly banks. The first cut
+  // at 0.40 still swung the horizon ~25 deg on a hard bank (checked on the
+  // banked screenshot), which still read as a bug; 0.25 settles it at ~15 deg.
+  let camBank = 0;
+  let lastCamTime = 0;
+
+  /** Horizon line for a frame. Low over the ground (takeoff / landing) the
+   *  chase view fills with the near-ground wall, so the horizon lifts a
+   *  little and the strip and the sky stay in frame instead of a slab of
+   *  dirt. One shared value for the world, the plane and the HUD marker, so
+   *  they can never drift apart. */
+  function horizonYFor(state) {
+    const plane = state.plane;
+    const base = FIELD.height * 0.44 - plane.pitch * 5.5;
+    const ground = state.groundHeight(plane.x, plane.z);
+    const heightAbove = Math.max(0, plane.alt - ground);
+    const lift = clamp((50 - heightAbove) / 50, 0, 1) * FIELD.height * 0.08;
+    return base + lift;
+  }
 
   function resize() {
     const ratio = window.devicePixelRatio || 1;
@@ -249,14 +272,16 @@ export function createRenderer(canvas) {
     grad.addColorStop(0.93, PALETTE.skyLow);
     grad.addColorStop(1, PALETTE.horizonGlow);
     context.fillStyle = grad;
-    context.fillRect(-40, -40, FIELD.width + 80, FIELD.height + 80);
+    // Wide margins: the world layer rotates with the bank, and a tight rect
+    // leaves the viewport corners bare (dark triangles on a banked phone).
+    context.fillRect(-600, -600, FIELD.width + 1200, FIELD.height + 1200);
     // Warm haze hugging the horizon, so the sky melts into the valley.
     const hazeBand = context.createLinearGradient(0, horizonY - 70, 0, horizonY + 46);
     hazeBand.addColorStop(0, 'rgba(255, 217, 160, 0)');
     hazeBand.addColorStop(0.55, 'rgba(255, 217, 160, 0.20)');
     hazeBand.addColorStop(1, 'rgba(255, 217, 160, 0)');
     context.fillStyle = hazeBand;
-    context.fillRect(-40, horizonY - 70, FIELD.width + 80, 116);
+    context.fillRect(-600, horizonY - 70, FIELD.width + 1200, 116);
     // The sun sits low in the west; its screen spot drifts with the heading.
     const headingDeg = ((state.plane.heading / DEG) % 360 + 360) % 360;
     // High thin cirrus, drifting slowly with the heading — a second sky layer
@@ -1222,9 +1247,12 @@ export function createRenderer(canvas) {
     // The plane sits a fixed distance below the horizon, so on a tall portrait
     // field she stays in the same place relative to the sky instead of floating
     // near the top of the screen.
-    const horizonY = FIELD.height * 0.44 - plane.pitch * 5.5;
+    const horizonY = horizonYFor(state);
     const py = horizonY + 135;
-    const roll = plane.bank * DEG * 0.16;
+    // The plane does the banking now that the camera stays mostly level: 0.75x
+    // bank here + 0.25x camera roll keeps the plane-vs-horizon bank at ~1.0x,
+    // the same as before — only the horizon stopped swinging.
+    const roll = plane.bank * DEG * 0.75;
     context.save();
     context.translate(px, py);
     context.rotate(roll);
@@ -1633,7 +1661,7 @@ export function createRenderer(canvas) {
       if (flash) text(msg, CX, 116, 24, PALETTE.hudRed, 'center');
     }
     // Flight-path marker: where the nose is pointed, just above the plane.
-    const horizonY = FIELD.height * 0.44 - plane.pitch * 5.5;
+    const horizonY = horizonYFor(state);
     const markerY = horizonY + 27;
     context.strokeStyle = PALETTE.hudGreen;
     context.lineWidth = 2;
@@ -1771,15 +1799,33 @@ export function createRenderer(canvas) {
   function draw(state, screen, best, ui) {
     const time = ui.time;
     const plane = state.plane;
+    const horizonY = horizonYFor(state);
+    // Backdrop: only visible where the rotated world leaves a corner bare
+    // (steep bank on a tall phone field, or ground quads dropped right by
+    // the camera) — a sky-above / valley-green-below gradient split at the
+    // horizon, so a bare corner reads as sky or ground instead of a dark
+    // navy triangle. The old solid navy backdrop is what made the banked
+    // corners look broken on video.
+    const t = clamp((view.y + horizonY * view.scale) / Math.max(1, canvas.height), 0.05, 0.95);
+    const bg = context.createLinearGradient(0, 0, 0, canvas.height);
+    bg.addColorStop(0, PALETTE.skyDeep);
+    bg.addColorStop(t * 0.6, PALETTE.skyMid);
+    bg.addColorStop(t, PALETTE.horizonGlow);
+    bg.addColorStop(Math.min(0.98, t + 0.08), '#6d8f4c');
+    bg.addColorStop(1, '#46632f');
     context.setTransform(1, 0, 0, 1, 0, 0);
-    context.fillStyle = PALETTE.backdrop;
+    context.fillStyle = bg;
     context.fillRect(0, 0, canvas.width, canvas.height);
     context.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
-    const horizonY = FIELD.height * 0.44 - plane.pitch * 5.5;
-    // The world rolls with the bank; the HUD stays level.
+    // The world rolls with the bank; the HUD stays level. The camera rolls
+    // only ~25% of the bank and eases toward it, so a hard bank no longer
+    // swings the whole horizon — the plane does the banking instead.
+    const dt = clamp(time - lastCamTime, 0, 0.1);
+    lastCamTime = time;
+    camBank += (plane.bank * 0.25 - camBank) * Math.min(1, dt * 5);
     context.save();
     context.translate(CX, horizonY);
-    context.rotate(-plane.bank * DEG * 0.85);
+    context.rotate(-camBank * DEG);
     context.translate(-CX, -horizonY);
     const proj = makeProjector(state, horizonY);
     drawSky(state, horizonY);
