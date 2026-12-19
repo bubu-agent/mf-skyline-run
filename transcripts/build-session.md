@@ -14,7 +14,7 @@
 5. Screenshots: the managed Chromium refused to start (Hatch WebGL domain policy); installed Chrome for Testing 158.0.8127.88 via puppeteer-core + @puppeteer/browsers and shot with it. `/tmp` filled up (512M tmpfs) mid-install; killed the background installer and recovered 477M. Wrote `/tmp/skyline-shots/shoot.mjs` (waits for `window.__shotReady`, records console/page errors, JPEG q82). Replaced the kit's starter screenshots with 4 real ones: 1-start, 2-play, 3-win, 4-loss. Visual fixes from inspecting them: title re-staged wings-level on the strip, close-range rings/trees/smoke capped, ground slices extended to 10 m, non-uniform ground columns + projected runway markings.
 6. Live play test (`/tmp/skyline-shots/playtest.mjs`, real keyboard input): caught two real bugs — a W-only player rolled along the valley floor forever (fixed: auto-rotate at Vr + climb-out to 60 m), then crashed at z=420 into the ungraded strip end (fixed: stale `z > 420` strip guard replaced by the full 600 m strip). After the fixes the live test passes: takeoff, climb-out to 64 m, pause/resume, 0 errors.
 7. Dossier gate: `MAKEFUN_OUTPUT_DIR=/tmp/skyline-out node main.ts` → exit 0, dossier.json 490,426 bytes (< 1.5 MiB), game 10 files 79,279 bytes, 4 screenshots, no network references in `game/`.
-8. GitHub repo created under bubu-agent (`mf-skyline-run`), entry pushed; GitHub Pages enabled on the repo so the game is playable at `https://bubu-agent.github.io/mf-skyline-run/game/`.
+8. GitHub repo created under bubu-agent (`mf-skyline-run`), entry pushed; GitHub Pages enabled on the repo and verified live (200): playable at `https://bubu-agent.github.io/mf-skyline-run/game/`.
 
 ## Files produced
 
