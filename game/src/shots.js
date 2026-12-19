@@ -10,10 +10,12 @@ const LOSS_LIMIT_SECONDS = 240;
 
 /**
  * Set `world` to the named scene (start, play, win or loss; any other name is start)
- * and return the screen to draw over it and the best score to show.
+ * and return the screen to draw over it and the best score to show. `missionId`
+ * picks the mission the scene flies (the play shot flies the Canyon Run, so the
+ * sheet shows a second, cliff-walled zone instead of the same valley twice).
  */
-export function stageShot(name, world) {
-  world.reset(0);
+export function stageShot(name, world, missionId) {
+  world.reset(Number.isInteger(missionId) ? missionId : 0);
   if (name !== 'play' && name !== 'win' && name !== 'loss') {
     // Title backdrop: the SR-7 sits on the departure strip at golden hour,
     // wings level, the runway ahead — the cover the judge sees first.

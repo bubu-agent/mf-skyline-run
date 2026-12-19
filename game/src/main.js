@@ -58,7 +58,7 @@ function saveBest(value) {
 }
 
 function runShot(name) {
-  const scene = stageShot(name, world);
+  const scene = stageShot(name, world, missionParam);
   window.__shotState = () => ({
     screen: scene.screen,
     phase: world.state.phase,

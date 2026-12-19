@@ -59,6 +59,18 @@ export function createTerrain(mission) {
     // The river carves a shallow valley.
     const rd = riverDistance(x, z);
     if (rd < 90) h -= 7 * (1 - rd / 90);
+    // A lake sits in a shallow bowl, below the surrounding fields.
+    if (mission.lake) {
+      const lx = (x - mission.lake.x) / mission.lake.rx;
+      const lz = (z - mission.lake.z) / mission.lake.rz;
+      if (lx * lx + lz * lz < 1) h = Math.min(h, 14);
+      // The island in the lake rises back out of the water.
+      if (mission.lake.island) {
+        const ix = (x - mission.lake.island.x) / mission.lake.island.rx;
+        const iz = (z - mission.lake.island.z) / mission.lake.island.rz;
+        if (ix * ix + iz * iz < 1) h = Math.max(h, 21);
+      }
+    }
     // Canyon walls rise steeply outside the valley half-width.
     const ax = Math.abs(x);
     if (ax > valleyHalf) {
@@ -93,6 +105,26 @@ export function createTerrain(mission) {
     const rd = riverDistance(x, z);
     if (rd < 13) return PALETTE.river;
     if (rd < 20) return PALETTE.riverBank;
+    // Lake water with a sandy shore; the island in the middle is grass.
+    if (mission.lake) {
+      const lk = mission.lake;
+      const lx = (x - lk.x) / lk.rx;
+      const lz = (z - lk.z) / lk.rz;
+      const d = lx * lx + lz * lz;
+      if (d < 1) {
+        if (lk.island) {
+          const ix = (x - lk.island.x) / lk.island.rx;
+          const iz = (z - lk.island.z) / lk.island.rz;
+          if (ix * ix + iz * iz < 1) return PALETTE.fieldB;
+        }
+        return PALETTE.river;
+      }
+      if (d < 1.18) return PALETTE.riverBank;
+    }
+    // Canyon walls are bare rock with strata, not green fields.
+    if (mission.wallHeight > 0 && Math.abs(x) > mission.valleyHalf + 30) {
+      return hash2(Math.floor(x / 40), Math.floor(z / 40), seed + 61) > 0.5 ? PALETTE.rock : PALETTE.rockDark;
+    }
     if (roadDistance(x, z) < 7) return PALETTE.road;
     return fieldColor(x, z);
   }
@@ -104,6 +136,12 @@ export function createTerrain(mission) {
     const wx = cx * 64;
     const wz = cz * 64;
     const r = hash2(cx, cz, seed + 21);
+    // Pines on the lake island, so it reads as an island from the air.
+    if (mission.lake && mission.lake.island) {
+      const ix = (wx - mission.lake.island.x) / mission.lake.island.rx;
+      const iz = (wz - mission.lake.island.z) / mission.lake.island.rz;
+      if (ix * ix + iz * iz < 0.8 && r > 0.25) return 0.9 + 0.4 * hash2(cx, cz, seed + 22);
+    }
     // Forest patch: dense pines on the west slope, z 900..1900.
     if (wx > -520 && wx < -180 && wz > 900 && wz < 1900) {
       if (r < 0.28) return 0;
@@ -136,6 +174,10 @@ export function createTerrain(mission) {
   function addHouse(x, z, w, h, wall, roof, barn = false) {
     if (Math.abs(x) < 44) return;
     if (riverDistance(x, z) < 34) return;
+    // In the canyon, houses stay on the valley floor — the rows that would
+    // climb the rock walls are skipped, so the settlement reads as a
+    // strip-side village instead of houses floating on cliffs.
+    if (mission.wallHeight > 0 && Math.abs(x) > mission.valleyHalf - 20) return;
     houses.push({ x, z, w, h, wall, roof, barn });
   }
   const villageWalls = [PALETTE.houseWallA, PALETTE.houseWallB, PALETTE.houseWallC, PALETTE.houseWallD];
@@ -172,5 +214,31 @@ export function createTerrain(mission) {
     });
   }
 
-  return { heightAt, groundColor, fieldColor, treeAt, ridgeHeight, riverX, roadX, roadDistance, houses, clouds };
+  /** Landmarks that make the valley a place: a windmill by the village, a fire
+   *  watchtower on the west slope, and — on Island Hop — a lighthouse on the
+   *  lake shore. All sit clear of the strips, the river and the ring line. */
+  const landmarks = [
+    { x: 205, z: 520, kind: 'windmill', phase: 0 },
+    { x: -195, z: 1500, kind: 'watchtower', phase: 1.3 },
+  ];
+  if (mission.lake && mission.lake.island) {
+    landmarks.push({ x: mission.lake.x + mission.lake.rx + 60, z: mission.lake.z - 40, kind: 'lighthouse', phase: 2.1 });
+  }
+
+  /** Hot-air balloons drifting over the valley, clear of the ring line so they
+   *  never hide a gate. They drift slowly with the wind (see render). */
+  const balloons = [
+    { x: -350, z: 1150, y: 290, color: 0, phase: 0 },
+    { x: 620, z: 2650, y: 340, color: 1, phase: 2.4 },
+    { x: -480, z: 3900, y: 270, color: 2, phase: 4.1 },
+  ];
+
+  /** Bird flocks near the flight corridor: small chevrons that bob and drift. */
+  const birdFlocks = [
+    { x: 90, z: 1050, y: 150, phase: 0 },
+    { x: -140, z: 1950, y: 190, phase: 1.9 },
+    { x: 160, z: 3200, y: 170, phase: 3.7 },
+  ];
+
+  return { heightAt, groundColor, fieldColor, treeAt, ridgeHeight, riverX, roadX, roadDistance, houses, clouds, landmarks, balloons, birdFlocks };
 }

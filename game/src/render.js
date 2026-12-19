@@ -175,9 +175,13 @@ export function createRenderer(canvas) {
   function drawSky(state, horizonY) {
     // The gradient is anchored to the horizon (not to the bottom of the field),
     // so the warm band hugs the horizon on any screen shape, portrait included.
-    const grad = context.createLinearGradient(0, 0, 0, horizonY + 60);
+    // On a tall portrait field the dark zenith band would swallow the sky, so
+    // the deep top is capped to ~260 px and the mid-blue takes over sooner.
+    const skySpan = horizonY + 60;
+    const topStop = Math.min(0.45, 260 / Math.max(1, skySpan));
+    const grad = context.createLinearGradient(0, 0, 0, skySpan);
     grad.addColorStop(0, PALETTE.skyDeep);
-    grad.addColorStop(0.45, PALETTE.skyTop);
+    grad.addColorStop(topStop, PALETTE.skyTop);
     grad.addColorStop(0.8, PALETTE.skyMid);
     grad.addColorStop(0.93, PALETTE.skyLow);
     grad.addColorStop(1, PALETTE.horizonGlow);
@@ -237,9 +241,11 @@ export function createRenderer(canvas) {
         pts.push({ x, y: horizonY + 2 - base - h * 0.5 });
       }
       // Sunlit slope shading: the ridge face fades from a lit crest to a dark foot.
+      // The crest stays clearly visible (haze 0.30–0.38) so the snow caps sit on
+      // a mountain instead of floating in the sky as thin white streaks.
       const top = horizonY + 2 - base - maxH * 0.5;
       const grad = context.createLinearGradient(0, top, 0, horizonY + 2);
-      grad.addColorStop(0, haze(color, far ? 0.12 : 0.06));
+      grad.addColorStop(0, haze(color, far ? 0.38 : 0.30));
       grad.addColorStop(1, shade(color, 0.35));
       context.fillStyle = grad;
       context.beginPath();
@@ -269,7 +275,7 @@ export function createRenderer(canvas) {
           inSnow = false;
         }
       }
-      if (inSnow) {
+    if (inSnow) {
         context.lineTo(FIELD.width + 40, horizonY + 2 - base - snowLine + 8);
         context.closePath();
       }
@@ -287,7 +293,7 @@ export function createRenderer(canvas) {
     return null;
   }
 
-  function drawGround(state, proj, horizonY) {
+  function drawGround(state, proj, horizonY, time) {
     const groundHeight = state.groundHeight;
     const slices = [];
     for (let i = 0; i < GROUND_SLICES; i += 1) {
@@ -504,6 +510,209 @@ export function createRenderer(canvas) {
           }
         }
       }
+      // Landmarks in this slice: windmill, watchtower, lighthouse — billboards
+      // big enough to read as places, drawn in depth order with the houses.
+      if (f0 < 2000) {
+        for (const lm of state.terrain.landmarks) {
+          if (lm.z < proj.camZ + f0 || lm.z >= proj.camZ + f1) continue;
+          const g = groundHeight(lm.x, lm.z);
+          const p = proj.point(lm.x, g, lm.z);
+          if (!p) continue;
+          if (lm.kind === 'windmill') drawWindmill(p, p.s, time, lm.phase);
+          else if (lm.kind === 'watchtower') drawWatchtower(p, p.s);
+          else if (lm.kind === 'lighthouse') drawLighthouse(p, p.s, time);
+        }
+      }
+    }
+  }
+
+  function drawWindmill(p, s, time, phase) {
+    const w = 16 * s;
+    const h = 34 * s;
+    if (w < 4 || h < 5) return;
+    context.fillStyle = 'rgba(10, 20, 10, 0.25)';
+    context.beginPath();
+    context.ellipse(p.x, p.y, w * 0.7, Math.max(1.5, w * 0.12), 0, 0, Math.PI * 2);
+    context.fill();
+    // Tapered stone tower, cream with a brown cap.
+    context.fillStyle = '#e8dcc0';
+    context.beginPath();
+    context.moveTo(p.x - w * 0.42, p.y);
+    context.lineTo(p.x - w * 0.26, p.y - h * 0.78);
+    context.lineTo(p.x + w * 0.26, p.y - h * 0.78);
+    context.lineTo(p.x + w * 0.42, p.y);
+    context.closePath();
+    context.fill();
+    context.fillStyle = 'rgba(20, 16, 10, 0.15)';
+    context.fillRect(p.x, p.y - h * 0.78, w * 0.26, h * 0.78);
+    context.fillStyle = PALETTE.roofBrown;
+    context.beginPath();
+    context.moveTo(p.x - w * 0.3, p.y - h * 0.78);
+    context.lineTo(p.x, p.y - h * 0.98);
+    context.lineTo(p.x + w * 0.3, p.y - h * 0.78);
+    context.closePath();
+    context.fill();
+    // Door and a window.
+    context.fillStyle = '#4a3226';
+    context.fillRect(p.x - w * 0.09, p.y - h * 0.3, w * 0.18, h * 0.3);
+    context.fillStyle = '#bfe3f2';
+    context.fillRect(p.x - w * 0.16, p.y - h * 0.6, w * 0.12, h * 0.14);
+    // Four sails turning slowly on the cap.
+    const hubX = p.x;
+    const hubY = p.y - h * 0.86;
+    const ang = time * 0.45 + phase;
+    const len = h * 0.62;
+    for (let k = 0; k < 4; k += 1) {
+      const a = ang + (k * Math.PI) / 2;
+      const ex = hubX + Math.cos(a) * len;
+      const ey = hubY + Math.sin(a) * len;
+      const px = Math.cos(a + Math.PI / 2);
+      const py = Math.sin(a + Math.PI / 2);
+      context.fillStyle = 'rgba(246, 234, 210, 0.9)';
+      context.beginPath();
+      context.moveTo(hubX + px * len * 0.1, hubY + py * len * 0.1);
+      context.lineTo(ex + px * len * 0.14, ey + py * len * 0.14);
+      context.lineTo(ex, ey);
+      context.closePath();
+      context.fill();
+      context.strokeStyle = '#f6ead2';
+      context.lineWidth = Math.max(1.5, 2.4 * s);
+      context.beginPath();
+      context.moveTo(hubX, hubY);
+      context.lineTo(ex, ey);
+      context.stroke();
+    }
+    context.fillStyle = '#4a3226';
+    context.beginPath();
+    context.arc(hubX, hubY, Math.max(2, 3 * s), 0, Math.PI * 2);
+    context.fill();
+  }
+
+  function drawWatchtower(p, s) {
+    const w = 14 * s;
+    const h = 26 * s;
+    if (w < 4 || h < 5) return;
+    context.fillStyle = 'rgba(10, 20, 10, 0.25)';
+    context.beginPath();
+    context.ellipse(p.x, p.y, w * 0.7, Math.max(1.5, w * 0.12), 0, 0, Math.PI * 2);
+    context.fill();
+    // Four legs with cross braces.
+    context.strokeStyle = PALETTE.towerWood;
+    context.lineWidth = Math.max(1.5, 2 * s);
+    context.beginPath();
+    context.moveTo(p.x - w * 0.4, p.y);
+    context.lineTo(p.x - w * 0.22, p.y - h * 0.72);
+    context.moveTo(p.x + w * 0.4, p.y);
+    context.lineTo(p.x + w * 0.22, p.y - h * 0.72);
+    context.moveTo(p.x - w * 0.31, p.y - h * 0.36);
+    context.lineTo(p.x + w * 0.31, p.y - h * 0.36);
+    context.moveTo(p.x - w * 0.36, p.y - h * 0.18);
+    context.lineTo(p.x + w * 0.36, p.y - h * 0.54);
+    context.stroke();
+    // Cabin with a pyramid roof and a lit window.
+    context.fillStyle = '#8a6a48';
+    context.fillRect(p.x - w * 0.32, p.y - h, w * 0.64, h * 0.28);
+    context.fillStyle = PALETTE.roofBrown;
+    context.beginPath();
+    context.moveTo(p.x - w * 0.4, p.y - h * 0.72);
+    context.lineTo(p.x, p.y - h * 1.05);
+    context.lineTo(p.x + w * 0.4, p.y - h * 0.72);
+    context.closePath();
+    context.fill();
+    context.fillStyle = '#ffe9b0';
+    context.fillRect(p.x - w * 0.1, p.y - h * 0.94, w * 0.2, h * 0.14);
+  }
+
+  function drawLighthouse(p, s, time) {
+    const w = 12 * s;
+    const h = 30 * s;
+    if (w < 4 || h < 5) return;
+    context.fillStyle = 'rgba(10, 20, 10, 0.25)';
+    context.beginPath();
+    context.ellipse(p.x, p.y, w * 0.8, Math.max(1.5, w * 0.14), 0, 0, Math.PI * 2);
+    context.fill();
+    // White tower with two red bands, black gallery on top.
+    context.fillStyle = PALETTE.lighthouseWhite;
+    context.beginPath();
+    context.moveTo(p.x - w * 0.42, p.y);
+    context.lineTo(p.x - w * 0.3, p.y - h * 0.85);
+    context.lineTo(p.x + w * 0.3, p.y - h * 0.85);
+    context.lineTo(p.x + w * 0.42, p.y);
+    context.closePath();
+    context.fill();
+    context.fillStyle = PALETTE.lighthouseRed;
+    context.fillRect(p.x - w * 0.36, p.y - h * 0.62, w * 0.72, h * 0.14);
+    context.fillRect(p.x - w * 0.33, p.y - h * 0.3, w * 0.66, h * 0.14);
+    context.fillStyle = '#2c2f36';
+    context.fillRect(p.x - w * 0.34, p.y - h * 0.98, w * 0.68, h * 0.13);
+    // The lamp, pulsing slowly, with a soft glow.
+    const lampA = 0.5 + 0.5 * Math.sin(time * 0.8);
+    softDisc(p.x, p.y - h * 0.92, Math.max(6, 14 * s), `rgba(255, 233, 176, ${0.25 + 0.35 * lampA})`, 'rgba(255, 233, 176, 0)');
+    context.fillStyle = '#ffe9b0';
+    context.beginPath();
+    context.arc(p.x, p.y - h * 0.92, Math.max(2, 3 * s), 0, Math.PI * 2);
+    context.fill();
+  }
+
+  function drawBalloons(state, proj, time) {
+    const colors = [PALETTE.balloonRed, PALETTE.balloonAmber, PALETTE.balloonBlue];
+    for (const b of state.terrain.balloons) {
+      const drift = 30 * Math.sin(time * 0.03 + b.phase);
+      const p = proj.point(b.x + drift, b.y, b.z);
+      if (!p || p.f > VIEW_DISTANCE) continue;
+      const r = Math.min(13 * p.s, 90);
+      if (r < 3) continue;
+      // Envelope: striped ball.
+      context.save();
+      context.beginPath();
+      context.arc(p.x, p.y, r, 0, Math.PI * 2);
+      context.clip();
+      context.fillStyle = colors[b.color % colors.length];
+      context.fillRect(p.x - r, p.y - r, r * 2, r * 2);
+      context.fillStyle = 'rgba(255, 255, 255, 0.75)';
+      context.fillRect(p.x - r * 0.34, p.y - r, r * 0.24, r * 2);
+      context.fillRect(p.x + r * 0.22, p.y - r, r * 0.24, r * 2);
+      context.fillStyle = 'rgba(20, 16, 10, 0.18)';
+      context.fillRect(p.x + r * 0.4, p.y - r, r * 0.6, r * 2);
+      context.restore();
+      context.strokeStyle = 'rgba(20, 16, 10, 0.35)';
+      context.lineWidth = Math.max(1, r * 0.06);
+      context.beginPath();
+      context.arc(p.x, p.y, r, 0, Math.PI * 2);
+      context.stroke();
+      // Ropes and basket.
+      context.strokeStyle = '#4a3226';
+      context.lineWidth = Math.max(1, r * 0.07);
+      context.beginPath();
+      context.moveTo(p.x - r * 0.5, p.y + r * 0.7);
+      context.lineTo(p.x - r * 0.25, p.y + r * 1.25);
+      context.moveTo(p.x + r * 0.5, p.y + r * 0.7);
+      context.lineTo(p.x + r * 0.25, p.y + r * 1.25);
+      context.stroke();
+      context.fillStyle = '#7a5230';
+      context.fillRect(p.x - r * 0.28, p.y + r * 1.25, r * 0.56, r * 0.4);
+    }
+  }
+
+  function drawBirds(state, proj, time) {
+    for (const flock of state.terrain.birdFlocks) {
+      const drift = 20 * Math.sin(time * 0.1 + flock.phase);
+      const bob = 6 * Math.sin(time * 0.7 + flock.phase);
+      for (let k = 0; k < 4; k += 1) {
+        const ox = (k % 2 === 0 ? -1 : 1) * (6 + k * 7);
+        const oy = (k < 2 ? -4 : 5) + hash01(k, flock.phase * 10) * 4;
+        const p = proj.point(flock.x + drift + ox, flock.y + bob + oy, flock.z + k * 12);
+        if (!p || p.f > 1200) continue;
+        const span = Math.max(2.5, 2 * p.s);
+        const flap = Math.sin(time * 6 + k * 1.7 + flock.phase) * span * 0.35;
+        context.strokeStyle = 'rgba(44, 47, 54, 0.85)';
+        context.lineWidth = Math.max(1, p.s * 0.35);
+        context.beginPath();
+        context.moveTo(p.x - span, p.y - flap);
+        context.lineTo(p.x, p.y);
+        context.lineTo(p.x + span, p.y - flap);
+        context.stroke();
+      }
     }
   }
 
@@ -522,11 +731,10 @@ export function createRenderer(canvas) {
       if (size < 4) continue;
       const alpha = clamp(1 - p.f / VIEW_DISTANCE, 0.25, 0.9);
       context.globalAlpha = alpha;
-      // Shaded underside: a wide, flattened, cool-grey belly.
-      context.fillStyle = PALETTE.cloudShade;
-      context.beginPath();
-      context.ellipse(p.x, p.y + size * 0.16, size * 0.85, size * 0.22, 0, 0, Math.PI * 2);
-      context.fill();
+      // Shaded belly under the puffs: a soft round disc, not the old wide flat
+      // ellipse — the ellipse read as a thin white streak whenever the camera
+      // banked, and far clouds kept it at a few pixels tall.
+      softDisc(p.x, p.y + size * 0.14, size * 0.72, 'rgba(214, 206, 196, 0.5)', 'rgba(214, 206, 196, 0)');
       // Puffs: a low wide row, a domed middle row, and a tall crown puff.
       const puffs = [];
       for (let k = 0; k < 5; k += 1) {
@@ -673,7 +881,7 @@ export function createRenderer(canvas) {
     }
   }
 
-  function drawRings(state, proj, time) {
+  function drawRings(state, proj, time, labelRings) {
     for (let i = 0; i < state.rings.length; i += 1) {
       const ring = state.rings[i];
       const p = proj.point(ring.x, ring.y, ring.z);
@@ -741,10 +949,15 @@ export function createRenderer(canvas) {
         context.closePath();
         context.fill();
       }
-      if (isNext && p.f < 2200) {
+      // The label only shows while flying: on the end screens the panel covers
+      // it, so it used to read as text cut off behind the panel.
+      if (isNext && labelRings && p.f < 2200) {
         // On a tall portrait field the label scales up so it stays readable.
         const labelSize = Math.round(20 * Math.min(1.8, FIELD.height / 720));
-        plainText(`RING ${i + 1}/${state.rings.length} · ${Math.round(p.f)} m`, p.x, p.y + radius + 26, labelSize, PALETTE.hudAmber, 'center');
+        const label = `RING ${i + 1}/${state.rings.length} · ${Math.round(p.f)} m`;
+        // Dark backing so the amber reads over clouds and bright fields.
+        plainText(label, p.x + 2, p.y + radius + 28, labelSize, 'rgba(10, 18, 30, 0.85)', 'center');
+        plainText(label, p.x, p.y + radius + 26, labelSize, PALETTE.hudAmber, 'center');
       }
       context.restore();
     }
@@ -1032,7 +1245,7 @@ export function createRenderer(canvas) {
     text(`${String(Math.round(headingDeg)).padStart(3, '0')}°`, CX, y + 46, 15, PALETTE.hudAmber, 'center');
   }
 
-  function drawHud(state, time) {
+  function drawHud(state, time, opts) {
     const plane = state.plane;
     const knots = Math.round(plane.speed * 1.944);
     const feet = Math.round(plane.alt * 3.281);
@@ -1053,7 +1266,9 @@ export function createRenderer(canvas) {
     text(altLabel(feet), FIELD.width - 176, 82, 34, PALETTE.hudText, 'left');
     plainText('FT', FIELD.width - 44, 82, 16, PALETTE.hudAmber, 'left');
     plainText(`VSI ${vsi >= 0 ? '+' : ''}${vsi} FT/MIN`, FIELD.width - 176, 100, 12, vsi < -600 ? PALETTE.hudRed : PALETTE.muted, 'left');
-    drawCompass(state);
+    // On the title screen the compass tape would sit under the title banner,
+    // so the banner shows the mission instead and the tape stays hidden.
+    if (!opts?.title) drawCompass(state);
     // Attitude indicator, bottom left: a lit glass ball with horizon and pitch ladder.
     const ax = 106;
     const ay = FIELD.height - 106;
@@ -1121,17 +1336,20 @@ export function createRenderer(canvas) {
     plainText(plane.engineOut ? 'ENGINE OUT — GLIDE' : plane.fuel < 20 ? 'LOW FUEL' : 'FLOW NORMAL', fx + 16, fy + 110, 12, fuelColor, 'left');
     plainText(`THR ${Math.round(plane.throttle * 100)}%`, fx + 16, fy + 132, 12, PALETTE.muted, 'left');
     plainText('FLAPS UP · GEAR DOWN', fx + 16, fy + 152, 12, PALETTE.muted, 'left');
-    // Mission panel, bottom centre.
-    const ring = state.rings[state.ringIndex];
-    const target = ring ? `RING ${state.ringIndex + 1}/${state.rings.length}` : 'LAND ON THE STRIP';
-    const dist = ring
-      ? Math.round(Math.hypot(ring.x - plane.x, ring.z - plane.z))
-      : Math.max(0, Math.round(state.runwayZ - plane.z));
-    glassPanel(CX - 170, FIELD.height - 64, 340, 44);
-    plainText(state.mission.name.toUpperCase(), CX - 154, FIELD.height - 34, 13, PALETTE.hudFrame, 'left');
-    plainText(`${target} · ${dist} m`, CX + 154, FIELD.height - 34, 13, PALETTE.hudAmber, 'right');
-    text(scoreLabel(state.score), CX, FIELD.height - 84, 22, PALETTE.hudText, 'center');
-    plainText('SCORE', CX, FIELD.height - 102, 11, PALETTE.hudFrame, 'center');
+    // Mission panel, bottom centre — hidden on the end screens, where the
+    // panel already shows the mission and the score (the two used to overlap).
+    if (!opts?.over) {
+      const ring = state.rings[state.ringIndex];
+      const target = ring ? `RING ${state.ringIndex + 1}/${state.rings.length}` : 'LAND ON THE STRIP';
+      const dist = ring
+        ? Math.round(Math.hypot(ring.x - plane.x, ring.z - plane.z))
+        : Math.max(0, Math.round(state.runwayZ - plane.z));
+      glassPanel(CX - 170, FIELD.height - 64, 340, 44);
+      plainText(state.mission.name.toUpperCase(), CX - 154, FIELD.height - 34, 13, PALETTE.hudFrame, 'left');
+      plainText(`${target} · ${dist} m`, CX + 154, FIELD.height - 34, 13, PALETTE.hudAmber, 'right');
+      text(scoreLabel(state.score), CX, FIELD.height - 84, 22, PALETTE.hudText, 'center');
+      plainText('SCORE', CX, FIELD.height - 102, 11, PALETTE.hudFrame, 'center');
+    }
     // Warnings, flashing under the compass.
     const warn = state.warnings;
     if (warn.pullUp || warn.stall || warn.lowFuel) {
@@ -1251,6 +1469,29 @@ export function createRenderer(canvas) {
     context.restore();
   }
 
+  function drawTitleBanner(best) {
+    // A compact banner across the top: title, tagline, the three missions on
+    // one line, the controls and the prompt — small enough that the plane on
+    // the strip and the runway ahead stay visible below it. The old full
+    // panel hid both, so the cover showed a menu instead of the game.
+    const w = 860;
+    const h = 196;
+    const x = (FIELD.width - w) / 2;
+    const y = 24;
+    context.fillStyle = PALETTE.panel;
+    roundRect(x, y, w, h, 14);
+    context.fill();
+    context.strokeStyle = PALETTE.hudFrame;
+    context.lineWidth = 1.5;
+    context.stroke();
+    text('SKYLINE RUN', FIELD.width / 2, y + 50, 42, PALETTE.text, 'center');
+    plainText('A bush plane, a valley, and a strip to bring her home.', FIELD.width / 2, y + 82, 18, PALETTE.muted, 'center');
+    plainText('1 · Ring Run — 8 rings  ·  2 · Canyon Run — 10 low gates  ·  3 · Island Hop — 6 rings', FIELD.width / 2, y + 112, 17, PALETTE.text, 'center');
+    plainText('↑ ↓ pitch · ← → bank · W / S throttle · P pause · M mute · Mouse: hold and steer', FIELD.width / 2, y + 140, 15, PALETTE.muted, 'center');
+    text('Press 1, 2 or 3 to fly — or Space for Ring Run', FIELD.width / 2, y + 174, 21, PALETTE.hudAmber, 'center');
+    if (best > 0) plainText(`Best score ${best}`, FIELD.width / 2, y + h - 8, 12, PALETTE.muted, 'center');
+  }
+
   /** Paint one frame: the world, then the HUD or a panel for the screen the game is on. */
   function draw(state, screen, best, ui) {
     const time = ui.time;
@@ -1268,31 +1509,28 @@ export function createRenderer(canvas) {
     const proj = makeProjector(state, horizonY);
     drawSky(state, horizonY);
     drawRidges(state, horizonY);
-    drawGround(state, proj, horizonY);
-    drawRoad(state, proj);
+    drawGround(state, proj, horizonY, time);
+    // No dirt road in the canyon: a road would climb the bare rock walls.
+    if (state.mission.wallHeight === 0) drawRoad(state, proj);
     drawRunwayMarkings(state, proj);
     drawRunwayProps(state, proj);
     drawClouds(state, proj);
-    drawRings(state, proj, time);
+    drawBalloons(state, proj, time);
+    drawBirds(state, proj, time);
+    drawRings(state, proj, time, screen === SCREEN_PLAY || screen === SCREEN_TITLE);
     drawSmoke(state, proj);
     context.restore();
     drawPlane(state, time);
     drawSpeedLines(state);
     drawTouchControls(ui);
     if (screen === SCREEN_TITLE) {
-      const lines = [
-        'A bush plane, a valley, and a strip to bring her home.',
-        '1 · Ring Run — 8 rings, then land on Pine Strip',
-        '2 · Canyon Run — 10 low gates through the canyon',
-        '3 · Island Hop — 6 rings, then land at Lake Strip',
-        '',
-        '↑ ↓ pitch · ← → bank · W / S throttle · P pause · M mute',
-        'Mouse: hold and steer toward the cursor.',
-      ];
-      drawPanel('SKYLINE RUN', lines, 'Press 1, 2 or 3 to fly — or Space for Ring Run', best > 0 ? `Best score ${best}` : 'Free flight. No fees, no account — just fly.');
+      // The cover: instruments lit over the world, the banner on top — the
+      // plane on the strip and the runway ahead stay in frame.
+      drawHud(state, time, { title: true });
+      drawTitleBanner(best);
       return;
     }
-    drawHud(state, time);
+    drawHud(state, time, screen === SCREEN_OVER ? { over: true } : null);
     drawFloaters(ui.floaters);
     if (screen === SCREEN_PAUSED) {
       drawPanel('Paused', ['The valley will wait for you.'], 'Press P to keep flying');

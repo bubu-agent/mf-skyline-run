@@ -64,6 +64,7 @@ export const MISSIONS = [
     wallHeight: 0,
     fuel: 100,
     brief: 'Fly all 8 rings, then land on Pine Strip.',
+    lake: { x: -380, z: 2600, rx: 240, rz: 200 },
   },
   {
     id: 1,
@@ -79,6 +80,7 @@ export const MISSIONS = [
     runwayGap: 1500,
     fuel: 100,
     brief: 'Stay low through the canyon — 10 gates, ceiling 120 m.',
+    lake: null,
   },
   {
     id: 2,
@@ -93,6 +95,7 @@ export const MISSIONS = [
     wallHeight: 0,
     fuel: 100,
     brief: 'Six rings, then land at Lake Strip. Refuel and fly home.',
+    lake: { x: 420, z: 3750, rx: 300, rz: 260, island: { x: 420, z: 3750, rx: 90, rz: 78 } },
   },
 ];
 
@@ -129,6 +132,14 @@ export const PALETTE = {
   road: '#9a7f57',
   roadEdge: '#6e5a3c',
   bridge: '#7d6248',
+  rock: '#7d6a58',
+  rockDark: '#5d4e40',
+  towerWood: '#6e5138',
+  lighthouseWhite: '#f2ede2',
+  lighthouseRed: '#c23b2a',
+  balloonRed: '#d84a3a',
+  balloonAmber: '#f2a33c',
+  balloonBlue: '#3f7fb5',
   houseWallA: '#f3e6c8',
   houseWallB: '#e8cfa5',
   houseWallC: '#d9b48f',
