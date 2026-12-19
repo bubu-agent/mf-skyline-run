@@ -3,7 +3,7 @@
 // view from behind the plane: the camera rolls with the bank, so the horizon tilts
 // while the plane stays near level, and the ground is projected quad by quad from
 // the terrain's own height function. The HUD and panels are drawn unrotated on top.
-import { FIELD, FOCAL, FONT, PALETTE, RING, RUNWAY, VIEW_DISTANCE } from './config.js';
+import { FIELD, FOCAL, FONT, PALETTE, RING, RUNWAY, VIEW_DISTANCE } from './config.js?v=final1';
 
 export const SCREEN_TITLE = 'title';
 export const SCREEN_PLAY = 'play';
